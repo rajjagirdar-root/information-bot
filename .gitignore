@@ -1,1 +1,11 @@
 hn_stories.db
+__pycache__/
+*.pyc
+*.pyo
+.coverage
+htmlcov/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+.DS_Store
