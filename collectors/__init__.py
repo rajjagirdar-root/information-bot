@@ -13,6 +13,7 @@ Usage:
     from collectors.base import BaseCollector, CollectorResult
     from collectors.github import GitHubTrendingCollector
     from collectors.hn import HackerNewsCollector
+    from collectors.rss import RSSCollector
 """
 
 from collectors.base import (
