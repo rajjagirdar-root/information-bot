@@ -13,6 +13,7 @@ Usage:
     from collectors.base import BaseCollector, CollectorResult
     from collectors.github import GitHubTrendingCollector
     from collectors.hn import HackerNewsCollector
+    from collectors.rss import RSSCollector
 """
 
 from collectors.base import (
@@ -22,6 +23,7 @@ from collectors.base import (
     FetchError,
     ParseError,
 )
+from collectors.rss import RSSCollector
 
 __all__ = [
     "BaseCollector",
@@ -29,4 +31,5 @@ __all__ = [
     "CollectorError",
     "FetchError",
     "ParseError",
+    "RSSCollector",
 ]
