@@ -23,6 +23,7 @@ from collectors.base import (
     FetchError,
     ParseError,
 )
+from collectors.rss import RSSCollector
 
 __all__ = [
     "BaseCollector",
@@ -30,4 +31,5 @@ __all__ = [
     "CollectorError",
     "FetchError",
     "ParseError",
+    "RSSCollector",
 ]
