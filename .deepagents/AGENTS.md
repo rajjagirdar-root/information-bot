@@ -114,6 +114,42 @@ When you have an assigned task: if a folder named **`oat-worker-prompt-extension
 
 This is an automatically generated reference for all oat commands.
 
+## repair
+
+Repair state after crash
+
+**Usage:** `oat repair [--verbose]`
+
+## deepagents
+
+Restart agent in current agent context
+
+**Usage:** `oat deepagents`
+
+## docs
+
+Show generated CLI documentation
+
+**Usage:** `oat docs`
+
+## review
+
+Spawn a review agent for a PR
+
+**Usage:** `oat review <pr-url>`
+
+## config
+
+View or modify repository configuration
+
+**Usage:** `oat config [repo] [--mq-enabled=true|false] [--mq-track=all|author|assigned] [--ps-enabled=true|false] [--ps-track=all|author|assigned]`
+
+## init
+
+Initialize a repository
+
+**Usage:** `oat repo init <github-url> [name] [--model=<model>] [--no-merge-queue] [--mq-track=all|author|assigned]`
+
 ## workspace
 
 Manage workspaces
@@ -122,16 +158,10 @@ Manage workspaces
 
 **Subcommands:**
 
+- `add` - Add a new workspace
 - `rm` - Remove a workspace
 - `list` - List workspaces
 - `connect` - Connect to a workspace
-- `add` - Add a new workspace
-
-### rm
-
-Remove a workspace
-
-**Usage:** `oat workspace rm <name>`
 
 ### list
 
@@ -151,287 +181,17 @@ Add a new workspace
 
 **Usage:** `oat workspace add <name> [--branch <branch>]`
 
-## docs
+### rm
 
-Show generated CLI documentation
+Remove a workspace
 
-**Usage:** `oat docs`
+**Usage:** `oat workspace rm <name>`
 
-## version
-
-Show version information
-
-**Usage:** `oat version [--json]`
-
-## daemon
-
-Manage the oat daemon
-
-**Subcommands:**
-
-- `start` - Start the daemon
-- `stop` - Stop the daemon
-- `status` - Show daemon status
-- `logs` - View daemon logs
-
-### status
-
-Show daemon status
-
-**Usage:** `oat daemon status`
-
-### logs
-
-View daemon logs
-
-**Usage:** `oat daemon logs [-f|--follow] [-n <lines>]`
-
-### start
-
-Start the daemon
-
-**Usage:** `oat daemon start`
-
-### stop
-
-Stop the daemon
-
-**Usage:** `oat daemon stop`
-
-## agent
-
-Agent communication commands
-
-**Subcommands:**
-
-- `send-message` - Send a message to another agent (alias for 'message send')
-- `list-messages` - List pending messages (alias for 'message list')
-- `read-message` - Read a specific message (alias for 'message read')
-- `complete` - Signal worker completion
-- `waiting` - Signal that worker is waiting for PR resolution (dormant, zero token burn)
-- `attach` - Attach to an agent's tmux window
-- `tell` - Send direct input to an agent (works with direct backend)
-- `interrupt` - Send Ctrl-C to a running agent
-- `ack-message` - Acknowledge a message (alias for 'message ack')
-- `restart` - Restart a crashed or exited agent
-
-### interrupt
+## interrupt
 
 Send Ctrl-C to a running agent
 
 **Usage:** `oat agent interrupt <agent-name> [--repo <repo>]`
-
-### ack-message
-
-Acknowledge a message (alias for 'message ack')
-
-**Usage:** `oat agent ack-message <message-id>`
-
-### restart
-
-Restart a crashed or exited agent
-
-**Usage:** `oat agent restart <name> [--repo <repo>] [--force]`
-
-### send-message
-
-Send a message to another agent (alias for 'message send')
-
-**Usage:** `oat agent send-message <recipient> <message>`
-
-### list-messages
-
-List pending messages (alias for 'message list')
-
-**Usage:** `oat agent list-messages`
-
-### read-message
-
-Read a specific message (alias for 'message read')
-
-**Usage:** `oat agent read-message <message-id>`
-
-### complete
-
-Signal worker completion
-
-**Usage:** `oat agent complete [--summary <text>] [--failure <reason>]`
-
-### waiting
-
-Signal that worker is waiting for PR resolution (dormant, zero token burn)
-
-**Usage:** `oat agent waiting`
-
-### attach
-
-Attach to an agent's tmux window
-
-**Usage:** `oat agent attach <agent-name> [--read-only]`
-
-### tell
-
-Send direct input to an agent (works with direct backend)
-
-**Usage:** `oat agent tell <agent-name> <message> [--repo <repo>]`
-
-## message
-
-Manage inter-agent messages
-
-**Subcommands:**
-
-- `send` - Send a message to another agent
-- `list` - List pending messages
-- `read` - Read a specific message
-- `ack` - Acknowledge a message
-
-### ack
-
-Acknowledge a message
-
-**Usage:** `oat message ack <message-id>`
-
-### send
-
-Send a message to another agent
-
-**Usage:** `oat message send <recipient> <message>`
-
-### list
-
-List pending messages
-
-**Usage:** `oat message list`
-
-### read
-
-Read a specific message
-
-**Usage:** `oat message read <message-id>`
-
-## tell
-
-Send direct input to an agent (works with direct backend)
-
-**Usage:** `oat agent tell <agent-name> <message> [--repo <repo>]`
-
-## refresh
-
-Sync agent worktrees with main branch
-
-**Usage:** `oat refresh`
-
-## review
-
-Spawn a review agent for a PR
-
-**Usage:** `oat review <pr-url>`
-
-## start
-
-Start the daemon (alias for 'daemon start')
-
-**Usage:** `oat start`
-
-## repo
-
-Manage repositories
-
-**Subcommands:**
-
-- `list` - List tracked repositories
-- `rm` - Remove a tracked repository
-- `use` - Set the default repository
-- `current` - Show the default repository
-- `unset` - Clear the default repository
-- `history` - Show task history for a repository
-- `hibernate` - Hibernate a repository, archiving uncommitted changes
-- `init` - Initialize a repository
-
-### unset
-
-Clear the default repository
-
-**Usage:** `oat repo unset`
-
-### history
-
-Show task history for a repository
-
-**Usage:** `oat repo history [--repo <repo>] [-n <count>] [--status <status>] [--search <query>] [--full]`
-
-### hibernate
-
-Hibernate a repository, archiving uncommitted changes
-
-**Usage:** `oat repo hibernate [--repo <repo>] [--all] [--yes]`
-
-### init
-
-Initialize a repository
-
-**Usage:** `oat repo init <github-url> [name] [--model=<model>] [--no-merge-queue] [--mq-track=all|author|assigned]`
-
-### list
-
-List tracked repositories
-
-**Usage:** `oat repo list`
-
-### rm
-
-Remove a tracked repository
-
-**Usage:** `oat repo rm <name>`
-
-### use
-
-Set the default repository
-
-**Usage:** `oat repo use <name>`
-
-### current
-
-Show the default repository
-
-**Usage:** `oat repo current`
-
-## logs
-
-View and manage agent output logs
-
-**Usage:** `oat logs [<agent-name>] [-f|--follow]`
-
-**Subcommands:**
-
-- `list` - List log files
-- `search` - Search across logs
-- `clean` - Remove old logs
-
-### list
-
-List log files
-
-**Usage:** `oat logs list [--repo <repo>]`
-
-### search
-
-Search across logs
-
-**Usage:** `oat logs search <pattern> [--repo <repo>]`
-
-### clean
-
-Remove old logs
-
-**Usage:** `oat logs clean --older-than <duration>`
-
-## config
-
-View or modify repository configuration
-
-**Usage:** `oat config [repo] [--mq-enabled=true|false] [--mq-track=all|author|assigned] [--ps-enabled=true|false] [--ps-track=all|author|assigned]`
 
 ## bug
 
@@ -479,29 +239,11 @@ Show system status overview
 
 **Usage:** `oat status`
 
-## init
+## tell
 
-Initialize a repository
+Send direct input to an agent (works with direct backend)
 
-**Usage:** `oat repo init <github-url> [name] [--model=<model>] [--no-merge-queue] [--mq-track=all|author|assigned]`
-
-## history
-
-Show task history for a repository
-
-**Usage:** `oat repo history [--repo <repo>] [-n <count>] [--status <status>] [--search <query>] [--full]`
-
-## attach
-
-Attach to an agent's tmux window
-
-**Usage:** `oat agent attach <agent-name> [--read-only]`
-
-## interrupt
-
-Send Ctrl-C to a running agent
-
-**Usage:** `oat agent interrupt <agent-name> [--repo <repo>]`
+**Usage:** `oat agent tell <agent-name> <message> [--repo <repo>]`
 
 ## cleanup
 
@@ -509,23 +251,151 @@ Clean up orphaned resources
 
 **Usage:** `oat cleanup [--dry-run] [--verbose] [--merged]`
 
-## repair
+## refresh
 
-Repair state after crash
+Sync agent worktrees with main branch
 
-**Usage:** `oat repair [--verbose]`
+**Usage:** `oat refresh`
 
-## deepagents
+## logs
 
-Restart agent in current agent context
+View and manage agent output logs
 
-**Usage:** `oat deepagents`
+**Usage:** `oat logs [<agent-name>] [-f|--follow]`
+
+**Subcommands:**
+
+- `list` - List log files
+- `search` - Search across logs
+- `clean` - Remove old logs
+
+### list
+
+List log files
+
+**Usage:** `oat logs list [--repo <repo>]`
+
+### search
+
+Search across logs
+
+**Usage:** `oat logs search <pattern> [--repo <repo>]`
+
+### clean
+
+Remove old logs
+
+**Usage:** `oat logs clean --older-than <duration>`
+
+## version
+
+Show version information
+
+**Usage:** `oat version [--json]`
+
+## daemon
+
+Manage the oat daemon
+
+**Subcommands:**
+
+- `start` - Start the daemon
+- `stop` - Stop the daemon
+- `status` - Show daemon status
+- `logs` - View daemon logs
+
+### start
+
+Start the daemon
+
+**Usage:** `oat daemon start`
+
+### stop
+
+Stop the daemon
+
+**Usage:** `oat daemon stop`
+
+### status
+
+Show daemon status
+
+**Usage:** `oat daemon status`
+
+### logs
+
+View daemon logs
+
+**Usage:** `oat daemon logs [-f|--follow] [-n <lines>]`
 
 ## stop-all
 
 Stop daemon and kill all oat tmux sessions
 
 **Usage:** `oat stop-all [--clean] [--yes]`
+
+## repo
+
+Manage repositories
+
+**Subcommands:**
+
+- `current` - Show the default repository
+- `unset` - Clear the default repository
+- `history` - Show task history for a repository
+- `hibernate` - Hibernate a repository, archiving uncommitted changes
+- `init` - Initialize a repository
+- `list` - List tracked repositories
+- `rm` - Remove a tracked repository
+- `use` - Set the default repository
+
+### hibernate
+
+Hibernate a repository, archiving uncommitted changes
+
+**Usage:** `oat repo hibernate [--repo <repo>] [--all] [--yes]`
+
+### init
+
+Initialize a repository
+
+**Usage:** `oat repo init <github-url> [name] [--model=<model>] [--no-merge-queue] [--mq-track=all|author|assigned]`
+
+### list
+
+List tracked repositories
+
+**Usage:** `oat repo list`
+
+### rm
+
+Remove a tracked repository
+
+**Usage:** `oat repo rm <name>`
+
+### use
+
+Set the default repository
+
+**Usage:** `oat repo use <name>`
+
+### current
+
+Show the default repository
+
+**Usage:** `oat repo current`
+
+### unset
+
+Clear the default repository
+
+**Usage:** `oat repo unset`
+
+### history
+
+Show task history for a repository
+
+**Usage:** `oat repo history [--repo <repo>] [-n <count>] [--status <status>] [--search <query>] [--full]`
 
 ## list
 
@@ -541,15 +411,9 @@ Manage worker agents
 
 **Subcommands:**
 
+- `list` - List active workers
 - `rm` - Remove a worker. Use --force to force-remove without confirmations (e.g. when killing a stuck worker after verifying work is preserved).
 - `create` - Create a new worker agent
-- `list` - List active workers
-
-### create
-
-Create a new worker agent
-
-**Usage:** `oat worker create <task> [--repo <repo>] [--model <model>] [--branch <branch>] [--push-to <branch>] [--issue <number>] [--issue-url <url>]`
 
 ### list
 
@@ -562,6 +426,12 @@ List active workers
 Remove a worker. Use --force to force-remove without confirmations (e.g. when killing a stuck worker after verifying work is preserved).
 
 **Usage:** `oat worker rm <worker-name> [--force]`
+
+### create
+
+Create a new worker agent
+
+**Usage:** `oat worker create <task> [--repo <repo>] [--model <model>] [--branch <branch>] [--push-to <branch>] [--issue <number>] [--issue-url <url>]`
 
 ## work
 
@@ -575,6 +445,12 @@ Manage worker agents
 - `list` - List active workers
 - `rm` - Remove a worker. Use --force to force-remove without confirmations (e.g. when killing a stuck worker after verifying work is preserved).
 
+### rm
+
+Remove a worker. Use --force to force-remove without confirmations (e.g. when killing a stuck worker after verifying work is preserved).
+
+**Usage:** `oat worker rm <worker-name> [--force]`
+
 ### create
 
 Create a new worker agent
@@ -587,11 +463,135 @@ List active workers
 
 **Usage:** `oat worker list [--repo <repo>]`
 
-### rm
+## agent
 
-Remove a worker. Use --force to force-remove without confirmations (e.g. when killing a stuck worker after verifying work is preserved).
+Agent communication commands
 
-**Usage:** `oat worker rm <worker-name> [--force]`
+**Subcommands:**
+
+- `interrupt` - Send Ctrl-C to a running agent
+- `list-messages` - List pending messages (alias for 'message list')
+- `read-message` - Read a specific message (alias for 'message read')
+- `ack-message` - Acknowledge a message (alias for 'message ack')
+- `complete` - Signal worker completion
+- `restart` - Restart a crashed or exited agent
+- `tell` - Send direct input to an agent (works with direct backend)
+- `send-message` - Send a message to another agent (alias for 'message send')
+- `waiting` - Signal that worker is waiting for PR resolution (dormant, zero token burn)
+- `attach` - Attach to an agent's tmux window
+
+### ack-message
+
+Acknowledge a message (alias for 'message ack')
+
+**Usage:** `oat agent ack-message <message-id>`
+
+### complete
+
+Signal worker completion
+
+**Usage:** `oat agent complete [--summary <text>] [--failure <reason>]`
+
+### restart
+
+Restart a crashed or exited agent
+
+**Usage:** `oat agent restart <name> [--repo <repo>] [--force]`
+
+### tell
+
+Send direct input to an agent (works with direct backend)
+
+**Usage:** `oat agent tell <agent-name> <message> [--repo <repo>]`
+
+### send-message
+
+Send a message to another agent (alias for 'message send')
+
+**Usage:** `oat agent send-message <recipient> <message>`
+
+### waiting
+
+Signal that worker is waiting for PR resolution (dormant, zero token burn)
+
+**Usage:** `oat agent waiting`
+
+### attach
+
+Attach to an agent's tmux window
+
+**Usage:** `oat agent attach <agent-name> [--read-only]`
+
+### interrupt
+
+Send Ctrl-C to a running agent
+
+**Usage:** `oat agent interrupt <agent-name> [--repo <repo>]`
+
+### list-messages
+
+List pending messages (alias for 'message list')
+
+**Usage:** `oat agent list-messages`
+
+### read-message
+
+Read a specific message (alias for 'message read')
+
+**Usage:** `oat agent read-message <message-id>`
+
+## message
+
+Manage inter-agent messages
+
+**Subcommands:**
+
+- `send` - Send a message to another agent
+- `list` - List pending messages
+- `read` - Read a specific message
+- `ack` - Acknowledge a message
+
+### list
+
+List pending messages
+
+**Usage:** `oat message list`
+
+### read
+
+Read a specific message
+
+**Usage:** `oat message read <message-id>`
+
+### ack
+
+Acknowledge a message
+
+**Usage:** `oat message ack <message-id>`
+
+### send
+
+Send a message to another agent
+
+**Usage:** `oat message send <recipient> <message>`
+
+## start
+
+Start the daemon (alias for 'daemon start')
+
+**Usage:** `oat start`
+
+## history
+
+Show task history for a repository
+
+**Usage:** `oat repo history [--repo <repo>] [-n <count>] [--status <status>] [--search <query>] [--full]`
+
+## attach
+
+Attach to an agent's tmux window
+
+**Usage:** `oat agent attach <agent-name> [--read-only]`
 
 
 
