@@ -61,7 +61,7 @@ class RSSCollector(BaseCollector):
         
     def fetch(self) -> Any:
         """
-        Fetch RSS feed using feedparser.
+        Fetch RSS feed using feedparser with timeout support.
         
         Returns:
             Parsed feed object from feedparser
@@ -70,8 +70,18 @@ class RSSCollector(BaseCollector):
             FetchError: If feed fetch or parse fails
         """
         try:
-            # feedparser handles both RSS and Atom feeds
-            feed = feedparser.parse(self.feed_url)
+            # feedparser doesn't natively support timeouts, so we use a custom approach
+            import socket
+            
+            # Set socket timeout globally for this operation
+            original_timeout = socket.getdefaulttimeout()
+            try:
+                socket.setdefaulttimeout(self.timeout)
+                # feedparser handles both RSS and Atom feeds
+                feed = feedparser.parse(self.feed_url)
+            finally:
+                # Restore original timeout
+                socket.setdefaulttimeout(original_timeout)
             
             # Check for parsing errors
             if hasattr(feed, 'bozo') and feed.bozo:
@@ -85,6 +95,8 @@ class RSSCollector(BaseCollector):
                 
             return feed
             
+        except socket.timeout:
+            raise FetchError(f"Timeout fetching RSS feed from {self.feed_url} after {self.timeout}s")
         except Exception as e:
             if isinstance(e, FetchError):
                 raise

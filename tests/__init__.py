@@ -1,3 +1,1 @@
-"""
-Test suite for information-bot
-"""
+"""Test suite for information-bot."""
