@@ -364,62 +364,128 @@ def urllib_get(
 
 
 def retry_with_backoff(
-    func: Callable[..., T],
     max_retries: int = DEFAULT_MAX_RETRIES,
     backoff_factor: float = DEFAULT_BACKOFF_FACTOR,
     exceptions: tuple = (Exception,),
     on_retry: Optional[Callable[[Exception, int], None]] = None,
-) -> Callable[..., T]:
+) -> Callable[[Callable[..., T]], Callable[..., T]]:
     """
     Decorator to add retry logic with exponential backoff to any function.
 
     Args:
-        func: Function to wrap with retry logic.
         max_retries: Maximum number of retry attempts.
         backoff_factor: Backoff factor for exponential delay.
         exceptions: Tuple of exception types to catch and retry.
         on_retry: Optional callback function(exception, attempt_number) called on each retry.
 
     Returns:
-        Wrapped function with retry logic.
+        Decorator function that wraps the target function with retry logic.
 
     Raises:
         RetryExhaustedError: When all retries are exhausted.
+        
+    Example:
+        @retry_with_backoff(max_retries=3, backoff_factor=0.5)
+        def my_function():
+            # function code
+            pass
     """
 
-    def wrapper(*args: Any, **kwargs: Any) -> T:
-        last_exception: Optional[Exception] = None
+    def decorator(func: Callable[..., T]) -> Callable[..., T]:
+        def wrapper(*args: Any, **kwargs: Any) -> T:
+            last_exception: Optional[Exception] = None
 
-        for attempt in range(max_retries + 1):
-            try:
-                return func(*args, **kwargs)
-            except exceptions as e:
-                last_exception = e
-                if attempt == max_retries:
-                    logger.error(
-                        f"All {max_retries} retry attempts exhausted for {func.__name__}"
+            for attempt in range(max_retries + 1):
+                try:
+                    return func(*args, **kwargs)
+                except exceptions as e:
+                    last_exception = e
+                    if attempt == max_retries:
+                        logger.error(
+                            f"All {max_retries} retry attempts exhausted for {func.__name__}"
+                        )
+                        raise RetryExhaustedError(
+                            f"Failed after {max_retries} retries: {e}"
+                        ) from e
+
+                    sleep_time = backoff_factor * (2**attempt)
+                    logger.warning(
+                        f"Attempt {attempt + 1}/{max_retries + 1} failed for {func.__name__}: {e}. "
+                        f"Retrying in {sleep_time:.2f}s..."
                     )
-                    raise RetryExhaustedError(
-                        f"Failed after {max_retries} retries: {e}"
-                    ) from e
 
-                sleep_time = backoff_factor * (2**attempt)
-                logger.warning(
-                    f"Attempt {attempt + 1}/{max_retries + 1} failed for {func.__name__}: {e}. "
-                    f"Retrying in {sleep_time:.2f}s..."
+                    if on_retry:
+                        on_retry(e, attempt + 1)
+
+                    time.sleep(sleep_time)
+
+            # This should never be reached, but for type safety
+            if last_exception:
+                raise last_exception
+            raise RetryExhaustedError("Retry logic failed unexpectedly")
+
+        return wrapper
+    return decorator
+
+
+def execute_with_retry(
+    func: Callable[..., T],
+    *args: Any,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    backoff_factor: float = DEFAULT_BACKOFF_FACTOR,
+    exceptions: tuple = (RequestException, Timeout, ConnectionError),
+    **kwargs: Any,
+) -> T:
+    """
+    Execute a function with automatic retry logic and exponential backoff.
+    
+    This is a convenience function that applies retry logic for direct execution.
+    Use this when you want to retry a function call without creating a decorator.
+    
+    Args:
+        func: Function to execute with retry logic.
+        *args: Positional arguments to pass to func.
+        max_retries: Maximum number of retry attempts.
+        backoff_factor: Backoff factor for exponential delay.
+        exceptions: Tuple of exception types to catch and retry.
+        **kwargs: Keyword arguments to pass to func.
+    
+    Returns:
+        Return value of func.
+    
+    Raises:
+        RetryExhaustedError: When all retries are exhausted.
+    
+    Example:
+        result = execute_with_retry(requests.get, "https://api.example.com", timeout=10)
+    """
+    last_exception: Optional[Exception] = None
+
+    for attempt in range(max_retries + 1):
+        try:
+            return func(*args, **kwargs)
+        except exceptions as e:
+            last_exception = e
+            if attempt == max_retries:
+                logger.error(
+                    f"All {max_retries} retry attempts exhausted for {func.__name__}"
                 )
+                raise RetryExhaustedError(
+                    f"Failed after {max_retries} retries: {e}"
+                ) from e
 
-                if on_retry:
-                    on_retry(e, attempt + 1)
+            sleep_time = backoff_factor * (2**attempt)
+            logger.warning(
+                f"Attempt {attempt + 1}/{max_retries + 1} failed for {func.__name__}: {e}. "
+                f"Retrying in {sleep_time:.2f}s..."
+            )
 
-                time.sleep(sleep_time)
+            time.sleep(sleep_time)
 
-        # This should never be reached, but for type safety
-        if last_exception:
-            raise last_exception
-        raise RetryExhaustedError("Retry logic failed unexpectedly")
-
-    return wrapper
+    # This should never be reached, but for type safety
+    if last_exception:
+        raise last_exception
+    raise RetryExhaustedError("Retry logic failed unexpectedly")
 
 
 def safe_json_loads(
@@ -498,6 +564,120 @@ def safe_json_dumps(
         if raise_on_error:
             raise SerializationError(f"Failed to serialize to JSON: {e}") from e
         return default
+
+
+def generate_idempotency_key(*args: Any, **kwargs: Any) -> str:
+    """
+    Generate a deterministic idempotency key from function arguments.
+    
+    This creates a unique hash based on the input arguments to ensure
+    that the same inputs always produce the same key, enabling idempotent operations.
+    
+    Args:
+        *args: Positional arguments to hash.
+        **kwargs: Keyword arguments to hash.
+    
+    Returns:
+        SHA-256 hash as a hexadecimal string.
+    
+    Example:
+        key = generate_idempotency_key("https://api.example.com", limit=10)
+    """
+    import hashlib
+    
+    # Convert args and kwargs to a canonical JSON representation
+    data = {
+        "args": args,
+        "kwargs": sorted(kwargs.items())  # Sort for determinism
+    }
+    json_str = safe_json_dumps(data, raise_on_error=False, ensure_ascii=True)
+    if json_str is None:
+        # Fallback to string representation if JSON serialization fails
+        json_str = str(data)
+    
+    # Generate SHA-256 hash
+    return hashlib.sha256(json_str.encode('utf-8')).hexdigest()
+
+
+class IdempotencyCache:
+    """
+    Simple in-memory cache for idempotent operations.
+    
+    Prevents duplicate processing of the same request by caching results
+    based on idempotency keys. This is useful for preventing duplicate
+    writes when retrying failed operations.
+    
+    Example:
+        cache = IdempotencyCache()
+        key = generate_idempotency_key(url, params)
+        
+        if cache.has(key):
+            return cache.get(key)
+        
+        result = fetch_data(url, params)
+        cache.set(key, result)
+        return result
+    """
+    
+    def __init__(self, max_size: int = 1000):
+        """
+        Initialize the idempotency cache.
+        
+        Args:
+            max_size: Maximum number of entries to cache (LRU eviction).
+        """
+        self._cache: Dict[str, Any] = {}
+        self._access_order: List[str] = []
+        self._max_size = max_size
+    
+    def has(self, key: str) -> bool:
+        """Check if a key exists in the cache."""
+        return key in self._cache
+    
+    def get(self, key: str) -> Optional[Any]:
+        """
+        Get a value from the cache.
+        
+        Args:
+            key: Idempotency key.
+        
+        Returns:
+            Cached value, or None if not found.
+        """
+        if key in self._cache:
+            # Update access order (move to end for LRU)
+            self._access_order.remove(key)
+            self._access_order.append(key)
+            return self._cache[key]
+        return None
+    
+    def set(self, key: str, value: Any) -> None:
+        """
+        Set a value in the cache.
+        
+        Args:
+            key: Idempotency key.
+            value: Value to cache.
+        """
+        # Evict oldest entry if cache is full
+        if len(self._cache) >= self._max_size and key not in self._cache:
+            oldest_key = self._access_order.pop(0)
+            del self._cache[oldest_key]
+        
+        # Add or update entry
+        if key in self._cache:
+            self._access_order.remove(key)
+        self._cache[key] = value
+        self._access_order.append(key)
+    
+    def clear(self) -> None:
+        """Clear all entries from the cache."""
+        self._cache.clear()
+        self._access_order.clear()
+    
+    def size(self) -> int:
+        """Return the current number of cached entries."""
+        return len(self._cache)
 
 
 def log_error(

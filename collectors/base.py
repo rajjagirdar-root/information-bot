@@ -127,13 +127,19 @@ class BaseCollector(ABC):
         name: Human-readable name for this collector (defaults to class name)
         timeout: Maximum execution time in seconds (default: 60)
         metadata: Optional dict for collector-specific configuration/metadata
+        max_retries: Maximum number of retry attempts for failed fetches
+        backoff_factor: Exponential backoff factor for retries
+        enable_idempotency: If True, uses idempotency cache to prevent duplicate processing
     """
     
     def __init__(
         self,
         name: Optional[str] = None,
         timeout: int = 60,
-        metadata: Optional[dict] = None
+        metadata: Optional[dict] = None,
+        max_retries: int = 3,
+        backoff_factor: float = 0.5,
+        enable_idempotency: bool = True
     ):
         """
         Initialize the base collector.
@@ -142,10 +148,17 @@ class BaseCollector(ABC):
             name: Optional custom name (defaults to class name)
             timeout: Maximum execution time in seconds
             metadata: Optional metadata dict to include in output
+            max_retries: Maximum number of retry attempts for failed fetches
+            backoff_factor: Exponential backoff factor for retries
+            enable_idempotency: If True, uses idempotency cache to prevent duplicates
         """
         self.name = name or self.__class__.__name__
         self.timeout = timeout
         self.metadata = metadata or {}
+        self.max_retries = max_retries
+        self.backoff_factor = backoff_factor
+        self.enable_idempotency = enable_idempotency
+        self._idempotency_cache: dict[str, CollectorResult] = {}
     
     @abstractmethod
     def fetch(self) -> Any:
@@ -186,16 +199,32 @@ class BaseCollector(ABC):
         """
         pass
     
+    def _generate_idempotency_key(self) -> str:
+        """
+        Generate an idempotency key for this collector run.
+        
+        Override this method to customize the idempotency key generation.
+        By default, it uses the collector name and metadata.
+        
+        Returns:
+            Idempotency key as a string.
+        """
+        import hashlib
+        key_data = f"{self.name}:{json.dumps(self.metadata, sort_keys=True)}"
+        return hashlib.sha256(key_data.encode('utf-8')).hexdigest()
+    
     def run(self) -> CollectorResult:
         """
         Execute the full collection pipeline: fetch -> parse -> output.
         
         This method:
-        1. Calls fetch() to retrieve raw data
-        2. Calls parse() to transform the data
-        3. Wraps the result in a CollectorResult
-        4. Outputs JSON to stdout (for script runner to capture)
-        5. Handles all errors and outputs error details as JSON
+        1. Checks idempotency cache if enabled
+        2. Calls fetch() with retry logic
+        3. Calls parse() to transform the data
+        4. Wraps the result in a CollectorResult
+        5. Caches result if idempotency is enabled
+        6. Outputs JSON to stdout (for script runner to capture)
+        7. Handles all errors and outputs error details as JSON
         
         This method should not be overridden in most cases. Override
         fetch() and parse() instead.
@@ -205,9 +234,17 @@ class BaseCollector(ABC):
         """
         timestamp = datetime.utcnow().isoformat()
         
+        # Check idempotency cache
+        if self.enable_idempotency:
+            cache_key = self._generate_idempotency_key()
+            if cache_key in self._idempotency_cache:
+                cached_result = self._idempotency_cache[cache_key]
+                print(cached_result.to_json(), file=sys.stdout, flush=True)
+                return cached_result
+        
         try:
-            # Step 1: Fetch raw data
-            raw_data = self.fetch()
+            # Step 1: Fetch raw data with retry logic
+            raw_data = self._fetch_with_retry()
             
             # Step 2: Parse into standardized format
             parsed_data = self.parse(raw_data)
@@ -241,6 +278,10 @@ class BaseCollector(ABC):
                 metadata=self.metadata if self.metadata else None
             )
             
+            # Cache result if idempotency is enabled
+            if self.enable_idempotency:
+                self._idempotency_cache[cache_key] = result
+            
         except CollectorError as e:
             # Collector-specific errors (FetchError, ParseError)
             result = CollectorResult(
@@ -267,6 +308,44 @@ class BaseCollector(ABC):
         print(result.to_json(), file=sys.stdout, flush=True)
         
         return result
+    
+    def _fetch_with_retry(self) -> Any:
+        """
+        Execute fetch() with retry logic and exponential backoff.
+        
+        Returns:
+            Raw data from fetch()
+            
+        Raises:
+            FetchError: If all retry attempts fail
+        """
+        last_exception: Optional[Exception] = None
+        
+        for attempt in range(self.max_retries + 1):
+            try:
+                return self.fetch()
+            except (FetchError, ConnectionError, TimeoutError, Exception) as e:
+                last_exception = e
+                
+                if attempt == self.max_retries:
+                    raise FetchError(
+                        f"Failed to fetch data after {self.max_retries} retries: {e}"
+                    ) from e
+                
+                sleep_time = self.backoff_factor * (2 ** attempt)
+                print(
+                    f"Fetch attempt {attempt + 1}/{self.max_retries + 1} failed: {e}. "
+                    f"Retrying in {sleep_time:.2f}s...",
+                    file=sys.stderr
+                )
+                
+                import time
+                time.sleep(sleep_time)
+        
+        # Should never reach here, but for type safety
+        if last_exception:
+            raise last_exception
+        raise FetchError("Retry logic failed unexpectedly")
     
     def validate_data(self, data: list[dict], required_fields: list[str]) -> None:
         """
