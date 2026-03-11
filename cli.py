@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""
+Information Bot CLI
+
+Command-line interface for managing data collection, backfill operations,
+and checkpoint recovery.
+"""
+
+import argparse
+import sys
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Optional
+
+from storage import Database, CheckpointManager
+from storage.backfill import BackfillManager
+
+
+def parse_date(date_str: str) -> date:
+    """Parse date string in YYYY-MM-DD format."""
+    try:
+        return datetime.strptime(date_str, "%Y-%m-%d").date()
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"Invalid date format: {date_str}. Use YYYY-MM-DD."
+        )
+
+
+def cmd_backfill_create(args):
+    """Create a new backfill job."""
+    db = Database(args.db)
+    checkpoint_manager = CheckpointManager(db)
+    backfill_manager = BackfillManager(db, checkpoint_manager)
+    
+    start_date = parse_date(args.start_date)
+    end_date = parse_date(args.end_date)
+    
+    try:
+        job_id = backfill_manager.create_backfill_job(
+            args.collector,
+            start_date,
+            end_date
+        )
+        print(f"Created backfill job: {job_id}")
+        print(f"  Collector: {args.collector}")
+        print(f"  Date range: {start_date} to {end_date}")
+        print(f"  Total days: {(end_date - start_date).days + 1}")
+        print(f"\nRun the job with: python cli.py backfill run {job_id}")
+    except Exception as e:
+        print(f"Error creating backfill job: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+def cmd_backfill_run(args):
+    """Run or resume a backfill job."""
+    db = Database(args.db)
+    checkpoint_manager = CheckpointManager(db)
+    backfill_manager = BackfillManager(db, checkpoint_manager)
+    
+    # Get job details
+    job = backfill_manager.get_backfill_job(args.job_id)
+    if not job:
+        print(f"Job not found: {args.job_id}", file=sys.stderr)
+        sys.exit(1)
+    
+    # Check if resuming
+    resuming = job["status"] in ["paused", "running"]
+    
+    print(f"{'Resuming' if resuming else 'Starting'} backfill job: {args.job_id}")
+    print(f"  Collector: {job['collector_name']}")
+    print(f"  Status: {job['status']}")
+    
+    if resuming:
+        resume_info = backfill_manager.get_resumable_job(args.job_id)
+        if resume_info:
+            print(f"  Progress: {resume_info['items_processed']} items")
+            print(f"  Current date: {resume_info['current_date']}")
+    
+    # Import and run collector
+    try:
+        # Dynamic import based on collector name
+        collector_module = __import__(f"collectors.{job['collector_name'].lower()}", 
+                                      fromlist=[job['collector_name']])
+        collector_class = getattr(collector_module, job['collector_name'])
+        
+        # Start the job
+        if job["status"] == "pending":
+            backfill_manager.start_backfill_job(args.job_id)
+        elif job["status"] == "paused":
+            backfill_manager.resume_backfill_job(args.job_id)
+        
+        # Get checkpoint data
+        checkpoint = checkpoint_manager.get_checkpoint(args.job_id)
+        if not checkpoint:
+            print("Error: Checkpoint not found", file=sys.stderr)
+            sys.exit(1)
+        
+        progress_data = checkpoint["progress_data"]
+        current_date = date.fromisoformat(progress_data["current_date"])
+        end_date = date.fromisoformat(progress_data["end_date"])
+        
+        # Process date range
+        date_ranges = backfill_manager.get_date_ranges(
+            current_date,
+            end_date,
+            chunk_days=args.chunk_days
+        )
+        
+        total_items = progress_data["items_processed"]
+        
+        print(f"\nProcessing {len(date_ranges)} date ranges...")
+        
+        for start, end in date_ranges:
+            print(f"\n[{start} to {end}]", end=" ")
+            
+            try:
+                # Run collector for this date range
+                collector = collector_class(
+                    metadata={
+                        "backfill_job_id": args.job_id,
+                        "start_date": start.isoformat(),
+                        "end_date": end.isoformat()
+                    }
+                )
+                
+                result = collector.run()
+                
+                if result.status == "success" and result.data:
+                    # Store results
+                    run_id = db.create_run(
+                        job['collector_name'],
+                        metadata={"backfill": True, "job_id": args.job_id}
+                    )
+                    
+                    inserted = db.insert_results(run_id, result.data)
+                    total_items += inserted
+                    
+                    db.update_run_status(run_id, "success")
+                    
+                    print(f"✓ {inserted} items")
+                    
+                    # Update progress
+                    backfill_manager.update_backfill_progress(
+                        args.job_id,
+                        end,  # Use end date as current
+                        total_items
+                    )
+                else:
+                    print(f"✗ {result.error if result.error else 'No data'}")
+                    
+            except KeyboardInterrupt:
+                print("\n\nInterrupted by user")
+                backfill_manager.pause_backfill_job(args.job_id)
+                print(f"Job paused. Resume with: python cli.py backfill run {args.job_id}")
+                sys.exit(0)
+            except Exception as e:
+                print(f"✗ Error: {e}")
+                if not args.continue_on_error:
+                    backfill_manager.fail_backfill_job(args.job_id, str(e))
+                    sys.exit(1)
+        
+        # Mark as completed
+        backfill_manager.complete_backfill_job(args.job_id)
+        print(f"\n\nBackfill completed!")
+        print(f"  Total items: {total_items}")
+        
+    except Exception as e:
+        print(f"\nError running backfill: {e}", file=sys.stderr)
+        backfill_manager.fail_backfill_job(args.job_id, str(e))
+        sys.exit(1)
+
+
+def cmd_backfill_list(args):
+    """List backfill jobs."""
+    db = Database(args.db)
+    checkpoint_manager = CheckpointManager(db)
+    backfill_manager = BackfillManager(db, checkpoint_manager)
+    
+    jobs = backfill_manager.list_backfill_jobs(
+        collector_name=args.collector,
+        status=args.status
+    )
+    
+    if not jobs:
+        print("No backfill jobs found")
+        return
+    
+    print(f"Found {len(jobs)} backfill job(s):\n")
+    
+    for job in jobs:
+        print(f"Job ID: {job['job_id']}")
+        print(f"  Collector: {job['collector_name']}")
+        print(f"  Date range: {job['start_date']} to {job['end_date']}")
+        print(f"  Status: {job['status']}")
+        print(f"  Items processed: {job['items_processed']}")
+        print(f"  Created: {job['created_at']}")
+        
+        if job['started_at']:
+            print(f"  Started: {job['started_at']}")
+        if job['finished_at']:
+            print(f"  Finished: {job['finished_at']}")
+        
+        print()
+
+
+def cmd_backfill_status(args):
+    """Show detailed status of a backfill job."""
+    db = Database(args.db)
+    checkpoint_manager = CheckpointManager(db)
+    backfill_manager = BackfillManager(db, checkpoint_manager)
+    
+    job = backfill_manager.get_backfill_job(args.job_id)
+    if not job:
+        print(f"Job not found: {args.job_id}", file=sys.stderr)
+        sys.exit(1)
+    
+    print(f"Backfill Job: {job['job_id']}")
+    print(f"{'=' * 60}")
+    print(f"Collector: {job['collector_name']}")
+    print(f"Date range: {job['start_date']} to {job['end_date']}")
+    print(f"Status: {job['status']}")
+    print(f"Items processed: {job['items_processed']}")
+    print(f"Created: {job['created_at']}")
+    
+    if job['started_at']:
+        print(f"Started: {job['started_at']}")
+    if job['finished_at']:
+        print(f"Finished: {job['finished_at']}")
+    
+    # Checkpoint info
+    checkpoint = job.get('checkpoint')
+    if checkpoint:
+        print(f"\nCheckpoint:")
+        print(f"  Status: {checkpoint['status']}")
+        print(f"  Updated: {checkpoint['updated_at']}")
+        print(f"  Error count: {checkpoint['error_count']}")
+        
+        progress_data = checkpoint['progress_data']
+        print(f"  Current date: {progress_data.get('current_date')}")
+        print(f"  Processed dates: {len(progress_data.get('processed_dates', []))}")
+        
+        if checkpoint.get('last_error'):
+            print(f"  Last error: {checkpoint['last_error']}")
+
+
+def cmd_checkpoint_list(args):
+    """List checkpoints."""
+    db = Database(args.db)
+    checkpoint_manager = CheckpointManager(db)
+    
+    checkpoints = checkpoint_manager.list_active_checkpoints(
+        collector_name=args.collector
+    )
+    
+    if not checkpoints:
+        print("No active checkpoints found")
+        return
+    
+    print(f"Found {len(checkpoints)} active checkpoint(s):\n")
+    
+    for checkpoint in checkpoints:
+        print(f"Job ID: {checkpoint['job_id']}")
+        print(f"  Collector: {checkpoint['collector_name']}")
+        print(f"  Status: {checkpoint['status']}")
+        print(f"  Created: {checkpoint['created_at']}")
+        print(f"  Updated: {checkpoint['updated_at']}")
+        print(f"  Error count: {checkpoint['error_count']}")
+        
+        progress = checkpoint['progress_data']
+        print(f"  Progress: {progress.get('items_processed', 0)} items")
+        
+        if checkpoint.get('last_error'):
+            print(f"  Last error: {checkpoint['last_error']}")
+        
+        print()
+
+
+def cmd_checkpoint_cleanup(args):
+    """Clean up old checkpoints."""
+    db = Database(args.db)
+    checkpoint_manager = CheckpointManager(db)
+    
+    deleted = checkpoint_manager.cleanup_old_checkpoints(days=args.days)
+    print(f"Cleaned up {deleted} old checkpoint(s)")
+
+
+def cmd_stats(args):
+    """Show database statistics."""
+    db = Database(args.db)
+    
+    stats = db.get_run_stats(script_name=args.collector)
+    
+    print("Database Statistics")
+    print("=" * 60)
+    print(f"Total runs: {stats.get('total_runs', 0)}")
+    print(f"Successful runs: {stats.get('successful_runs', 0)}")
+    print(f"Failed runs: {stats.get('failed_runs', 0)}")
+    
+    if stats.get('avg_duration_ms'):
+        avg_sec = stats['avg_duration_ms'] / 1000
+        print(f"Average duration: {avg_sec:.2f}s")
+
+
+def main():
+    """Main CLI entry point."""
+    parser = argparse.ArgumentParser(
+        description="Information Bot CLI - Manage data collection and backfill operations"
+    )
+    
+    parser.add_argument(
+        "--db",
+        default="data/information_bot.db",
+        help="Database file path (default: data/information_bot.db)"
+    )
+    
+    subparsers = parser.add_subparsers(dest="command", help="Available commands")
+    
+    # Backfill commands
+    backfill_parser = subparsers.add_parser("backfill", help="Backfill operations")
+    backfill_subparsers = backfill_parser.add_subparsers(dest="subcommand")
+    
+    # backfill create
+    create_parser = backfill_subparsers.add_parser("create", help="Create backfill job")
+    create_parser.add_argument("collector", help="Collector name")
+    create_parser.add_argument("start_date", help="Start date (YYYY-MM-DD)")
+    create_parser.add_argument("end_date", help="End date (YYYY-MM-DD)")
+    create_parser.set_defaults(func=cmd_backfill_create)
+    
+    # backfill run
+    run_parser = backfill_subparsers.add_parser("run", help="Run backfill job")
+    run_parser.add_argument("job_id", help="Job ID")
+    run_parser.add_argument(
+        "--chunk-days",
+        type=int,
+        default=1,
+        help="Days per chunk (default: 1)"
+    )
+    run_parser.add_argument(
+        "--continue-on-error",
+        action="store_true",
+        help="Continue processing on errors"
+    )
+    run_parser.set_defaults(func=cmd_backfill_run)
+    
+    # backfill list
+    list_parser = backfill_subparsers.add_parser("list", help="List backfill jobs")
+    list_parser.add_argument("--collector", help="Filter by collector name")
+    list_parser.add_argument("--status", help="Filter by status")
+    list_parser.set_defaults(func=cmd_backfill_list)
+    
+    # backfill status
+    status_parser = backfill_subparsers.add_parser("status", help="Show job status")
+    status_parser.add_argument("job_id", help="Job ID")
+    status_parser.set_defaults(func=cmd_backfill_status)
+    
+    # Checkpoint commands
+    checkpoint_parser = subparsers.add_parser("checkpoint", help="Checkpoint operations")
+    checkpoint_subparsers = checkpoint_parser.add_subparsers(dest="subcommand")
+    
+    # checkpoint list
+    cp_list_parser = checkpoint_subparsers.add_parser("list", help="List checkpoints")
+    cp_list_parser.add_argument("--collector", help="Filter by collector name")
+    cp_list_parser.set_defaults(func=cmd_checkpoint_list)
+    
+    # checkpoint cleanup
+    cp_cleanup_parser = checkpoint_subparsers.add_parser("cleanup", help="Clean up old checkpoints")
+    cp_cleanup_parser.add_argument(
+        "--days",
+        type=int,
+        default=7,
+        help="Delete checkpoints older than N days (default: 7)"
+    )
+    cp_cleanup_parser.set_defaults(func=cmd_checkpoint_cleanup)
+    
+    # Stats command
+    stats_parser = subparsers.add_parser("stats", help="Show statistics")
+    stats_parser.add_argument("--collector", help="Filter by collector name")
+    stats_parser.set_defaults(func=cmd_stats)
+    
+    # Parse and execute
+    args = parser.parse_args()
+    
+    if not args.command:
+        parser.print_help()
+        sys.exit(1)
+    
+    if hasattr(args, "func"):
+        args.func(args)
+    else:
+        if args.command == "backfill":
+            backfill_parser.print_help()
+        elif args.command == "checkpoint":
+            checkpoint_parser.print_help()
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
