@@ -59,6 +59,7 @@ jobs:
           context: .
           target: runtime
           push: false
+          load: true
           tags: information-bot:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
