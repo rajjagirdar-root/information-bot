@@ -51,8 +51,7 @@ class FailingCollector(BaseCollector):
     def fetch(self) -> Any:
         raise RuntimeError("Simulated fetch failure")
 
-    def parse(self, raw_data: Any) -> list:
-        return []
+    def parse(self, raw_data: Any) -> list:        return []
 
 
 class SlowCollector(BaseCollector):

@@ -14,6 +14,7 @@ omit =
     # Test infrastructure
     tests/*
     */__pycache__/*
+    scripts/*
     setup.py
     conftest.py
 
