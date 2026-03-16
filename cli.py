@@ -303,7 +303,9 @@ def cmd_stats(args):
 
 def cmd_dashboard(args):
     """Launch the terminal dashboard."""
+    import json as _json
     from dashboard.tui import Dashboard
+    from dashboard.state import DashboardState
     from collectors.dlq import InMemoryDLQ
 
     dlq = None
@@ -312,11 +314,29 @@ def cmd_dashboard(args):
         print("DLQ enabled (in-memory)")
 
     refresh = getattr(args, "refresh", 2.0)
+    export_path = getattr(args, "export", None)
+
+    if export_path:
+        state = DashboardState(refresh_interval=refresh, dlq=dlq)
+        state.force_refresh()
+        data = state.export_state()
+        output = _json.dumps(data, indent=2)
+        if export_path == "-":
+            print(output)
+        else:
+            from pathlib import Path
+            Path(export_path).write_text(output, encoding="utf-8")
+            print(f"Dashboard state exported to {export_path}")
+        state._teardown_log_handler()
+        return
+
     dashboard = Dashboard(dlq=dlq, refresh_interval=refresh)
     try:
         dashboard.run()
     except KeyboardInterrupt:
         pass
+    finally:
+        dashboard.stop()
 
 
 def main():
@@ -411,6 +431,15 @@ def main():
         default=2.0,
         metavar="SECONDS",
         help="Dashboard refresh interval in seconds (default: 2.0)"
+    )
+    dashboard_parser.add_argument(
+        "--export",
+        metavar="FILE",
+        default=None,
+        help=(
+            "Dump current dashboard state as JSON to FILE (use '-' for stdout) "
+            "without launching the interactive TUI. Useful for scripting/CI."
+        ),
     )
     dashboard_parser.set_defaults(func=cmd_dashboard)
 

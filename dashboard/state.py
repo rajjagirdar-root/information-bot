@@ -6,19 +6,24 @@ the observability layer and dispatcher for display in the TUI.
 Non-UI logic lives here so it can be tested independently.
 """
 
+import json
 import logging
+import os
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any, Deque, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Deque, Dict, List, Optional, Set
 
 from observability.metrics import get_metrics_collector
 from observability.health import get_health_checker, HealthStatus
 
 from dashboard.dispatcher_stub import get_dispatcher, JobStatus
+
+_DEFAULT_STATE_FILE = Path(".dashboard_state.json")
 
 
 class CollectorStatus(Enum):
@@ -103,10 +108,20 @@ class DashboardState:
     LOG_BUFFER_SIZE = 100
     METRICS_HISTORY_SIZE = 60
 
-    def __init__(self, refresh_interval: float = 2.0, dlq=None):
+    def __init__(
+        self,
+        refresh_interval: float = 2.0,
+        dlq=None,
+        state_file: Optional[Path] = None,
+    ):
         self._refresh_interval = refresh_interval
         self._dlq = dlq
-        self._lock = threading.Lock()
+        self._state_file: Optional[Path] = (
+            state_file if state_file is not None else _DEFAULT_STATE_FILE
+        )
+
+        # Single lock guards ALL mutable shared state
+        self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -117,6 +132,10 @@ class DashboardState:
         self._log_tail: Deque[LogEntry] = deque(maxlen=self.LOG_BUFFER_SIZE)
         self._metrics_history: Deque[MetricSnapshot] = deque(maxlen=self.METRICS_HISTORY_SIZE)
 
+        # Persistent paused/stopped collector names
+        self._paused_collectors: Set[str] = set()
+        self._stopped_collectors: Set[str] = set()
+
         self._prev_items_total = 0
         self._prev_items_time = time.time()
 
@@ -124,6 +143,7 @@ class DashboardState:
         self._metrics_collector = get_metrics_collector()
         self._health_checker = get_health_checker()
 
+        self._load_persistent_state()
         self._log_handler = self._setup_log_handler()
 
     def _setup_log_handler(self) -> logging.Handler:
@@ -136,6 +156,124 @@ class DashboardState:
     def _teardown_log_handler(self) -> None:
         logging.getLogger().removeHandler(self._log_handler)
 
+    # ------------------------------------------------------------------
+    # Persistent state
+    # ------------------------------------------------------------------
+
+    def _load_persistent_state(self) -> None:
+        """Load paused/stopped collector names from the JSON state file."""
+        if self._state_file is None:
+            return
+        try:
+            if self._state_file.exists():
+                data = json.loads(self._state_file.read_text(encoding="utf-8"))
+                self._paused_collectors = set(data.get("paused_collectors", []))
+                self._stopped_collectors = set(data.get("stopped_collectors", []))
+                self._restore_dispatcher_state()
+        except Exception:
+            pass
+
+    def _save_persistent_state(self) -> None:
+        """Persist paused/stopped collector names to the JSON state file."""
+        if self._state_file is None:
+            return
+        try:
+            with self._lock:
+                data = {
+                    "paused_collectors": sorted(self._paused_collectors),
+                    "stopped_collectors": sorted(self._stopped_collectors),
+                    "saved_at": datetime.utcnow().isoformat() + "Z",
+                }
+            self._state_file.write_text(
+                json.dumps(data, indent=2), encoding="utf-8"
+            )
+        except Exception:
+            pass
+
+    def _restore_dispatcher_state(self) -> None:
+        """Re-apply persisted paused/stopped states to the dispatcher."""
+        for name in list(self._paused_collectors):
+            try:
+                self._dispatcher.start_collector(name)
+                self._dispatcher.pause_collector(name)
+            except Exception:
+                pass
+        for name in list(self._stopped_collectors):
+            try:
+                self._dispatcher.stop_collector(name)
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------
+    # Export
+    # ------------------------------------------------------------------
+
+    def export_state(self) -> Dict[str, Any]:
+        """Return a JSON-serialisable snapshot of the full dashboard state."""
+        with self._lock:
+            jobs_raw = list(self._collector_jobs)
+            metrics = self._metrics
+            dlq_state = self._dlq_state
+            health = self._health
+            log_entries = list(self._log_tail)
+            history = list(self._metrics_history)
+
+        def _metric_dict(m: Optional[MetricSnapshot]) -> Optional[Dict[str, Any]]:
+            if m is None:
+                return None
+            return {
+                "timestamp": m.timestamp,
+                "uptime_seconds": m.uptime_seconds,
+                "total_items_collected": m.total_items_collected,
+                "total_errors": m.total_errors,
+                "active_collectors": m.active_collectors,
+                "error_rate": m.error_rate,
+                "throughput_per_min": m.throughput_per_min,
+                "collector_counters": m.collector_counters,
+            }
+
+        return {
+            "exported_at": datetime.utcnow().isoformat() + "Z",
+            "collector_jobs": [
+                {
+                    "name": j.name,
+                    "status": j.status.value,
+                    "last_run": j.last_run,
+                    "items_collected": j.items_collected,
+                    "error_count": j.error_count,
+                    "last_error": j.last_error,
+                    "run_count": j.run_count,
+                    "duration_ms": j.duration_ms,
+                }
+                for j in jobs_raw
+            ],
+            "metrics": _metric_dict(metrics),
+            "dlq": {
+                "size": dlq_state.size if dlq_state else 0,
+                "by_source": dlq_state.by_source if dlq_state else {},
+                "by_error_type": dlq_state.by_error_type if dlq_state else {},
+            },
+            "health": {
+                "overall_status": health.overall_status if health else "unknown",
+                "uptime_seconds": health.uptime_seconds if health else 0,
+                "checks": health.checks if health else [],
+            },
+            "log_tail": [
+                {
+                    "timestamp": e.timestamp,
+                    "level": e.level,
+                    "message": e.message,
+                    "logger": e.logger,
+                }
+                for e in log_entries[-20:]
+            ],
+            "metrics_history": [_metric_dict(m) for m in history],
+            "persistent_state": {
+                "paused_collectors": sorted(self._paused_collectors),
+                "stopped_collectors": sorted(self._stopped_collectors),
+            },
+        }
+
     def start(self) -> None:
         """Start background polling thread."""
         self._stop_event.clear()
@@ -147,10 +285,11 @@ class DashboardState:
         self._thread.start()
 
     def stop(self) -> None:
-        """Stop background polling thread."""
+        """Stop background polling thread and persist state."""
         self._stop_event.set()
-        if self._thread:
+        if self._thread and self._thread.is_alive():
             self._thread.join(timeout=5.0)
+        self._save_persistent_state()
         self._teardown_log_handler()
 
     def _poll_loop(self) -> None:
@@ -342,16 +481,40 @@ class DashboardState:
             return list(self._metrics_history)
 
     def start_collector(self, name: str) -> bool:
-        return self._dispatcher.start_collector(name)
+        result = self._dispatcher.start_collector(name)
+        if result:
+            with self._lock:
+                self._stopped_collectors.discard(name)
+                self._paused_collectors.discard(name)
+            self._save_persistent_state()
+        return result
 
     def stop_collector(self, name: str) -> bool:
-        return self._dispatcher.stop_collector(name)
+        result = self._dispatcher.stop_collector(name)
+        if result:
+            with self._lock:
+                self._stopped_collectors.add(name)
+                self._paused_collectors.discard(name)
+            self._save_persistent_state()
+        return result
 
     def pause_collector(self, name: str) -> bool:
-        return self._dispatcher.pause_collector(name)
+        result = self._dispatcher.pause_collector(name)
+        if result:
+            with self._lock:
+                self._paused_collectors.add(name)
+                self._stopped_collectors.discard(name)
+            self._save_persistent_state()
+        return result
 
     def resume_collector(self, name: str) -> bool:
-        return self._dispatcher.resume_collector(name)
+        result = self._dispatcher.resume_collector(name)
+        if result:
+            with self._lock:
+                self._paused_collectors.discard(name)
+                self._stopped_collectors.discard(name)
+            self._save_persistent_state()
+        return result
 
     def trigger_manual_run(self, name: str) -> bool:
         return self._dispatcher.trigger_manual_run(name)
@@ -368,6 +531,16 @@ class DashboardState:
 
     def get_dispatcher_summary(self) -> Dict[str, Any]:
         return self._dispatcher.get_summary()
+
+    def get_paused_collectors(self) -> List[str]:
+        """Return names of collectors that are persistently paused."""
+        with self._lock:
+            return sorted(self._paused_collectors)
+
+    def get_stopped_collectors(self) -> List[str]:
+        """Return names of collectors that are persistently stopped."""
+        with self._lock:
+            return sorted(self._stopped_collectors)
 
     def force_refresh(self) -> None:
         """Force an immediate state refresh."""
