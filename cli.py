@@ -301,6 +301,24 @@ def cmd_stats(args):
         print(f"Average duration: {avg_sec:.2f}s")
 
 
+def cmd_dashboard(args):
+    """Launch the terminal dashboard."""
+    from dashboard.tui import Dashboard
+    from collectors.dlq import InMemoryDLQ
+
+    dlq = None
+    if args.with_dlq:
+        dlq = InMemoryDLQ()
+        print("DLQ enabled (in-memory)")
+
+    refresh = getattr(args, "refresh", 2.0)
+    dashboard = Dashboard(dlq=dlq, refresh_interval=refresh)
+    try:
+        dashboard.run()
+    except KeyboardInterrupt:
+        pass
+
+
 def main():
     """Main CLI entry point."""
     parser = argparse.ArgumentParser(
@@ -376,7 +394,26 @@ def main():
     stats_parser = subparsers.add_parser("stats", help="Show statistics")
     stats_parser.add_argument("--collector", help="Filter by collector name")
     stats_parser.set_defaults(func=cmd_stats)
-    
+
+    # Dashboard command
+    dashboard_parser = subparsers.add_parser(
+        "dashboard",
+        help="Launch the live terminal dashboard (TUI)"
+    )
+    dashboard_parser.add_argument(
+        "--with-dlq",
+        action="store_true",
+        help="Enable an in-memory Dead Letter Queue for the session"
+    )
+    dashboard_parser.add_argument(
+        "--refresh",
+        type=float,
+        default=2.0,
+        metavar="SECONDS",
+        help="Dashboard refresh interval in seconds (default: 2.0)"
+    )
+    dashboard_parser.set_defaults(func=cmd_dashboard)
+
     # Parse and execute
     args = parser.parse_args()
     
@@ -391,6 +428,8 @@ def main():
             backfill_parser.print_help()
         elif args.command == "checkpoint":
             checkpoint_parser.print_help()
+        elif args.command == "dashboard":
+            dashboard_parser.print_help()
         sys.exit(1)
 
 
