@@ -3,7 +3,7 @@
 Information Bot CLI
 
 Command-line interface for managing data collection, backfill operations,
-and checkpoint recovery.
+checkpoint recovery, and serving the HTTP API.
 """
 
 import argparse
@@ -284,6 +284,51 @@ def cmd_checkpoint_cleanup(args):
     print(f"Cleaned up {deleted} old checkpoint(s)")
 
 
+def cmd_serve(args):
+    """Start the HTTP API server."""
+    import signal
+
+    try:
+        from api.server import APIServer
+    except ImportError as exc:
+        print(f"Error: FastAPI dependencies not installed. Run: pip install fastapi uvicorn\n{exc}", file=sys.stderr)
+        sys.exit(1)
+
+    host = args.host
+    port = args.port  # None if not specified on CLI
+
+    # Read port from config.yaml when not explicitly passed
+    if port is None:
+        port = 8080
+        try:
+            import yaml  # type: ignore
+            config_path = Path(args.config)
+            if config_path.exists():
+                with open(config_path) as f:
+                    cfg = yaml.safe_load(f) or {}
+                port = cfg.get("api", {}).get("port", port)
+        except Exception:
+            pass
+
+    print(f"Starting Information Bot API on {host}:{port}")
+    print("Press Ctrl+C to stop.")
+
+    server = APIServer(host=host, port=port)
+
+    stop_event = __import__("threading").Event()
+
+    def _handle_signal(signum, frame):
+        print("\nShutting down API server...")
+        stop_event.set()
+
+    signal.signal(signal.SIGINT, _handle_signal)
+    signal.signal(signal.SIGTERM, _handle_signal)
+
+    server.start()
+    stop_event.wait()
+    server.stop()
+
+
 def cmd_stats(args):
     """Show database statistics."""
     db = Database(args.db)
@@ -376,7 +421,28 @@ def main():
     stats_parser = subparsers.add_parser("stats", help="Show statistics")
     stats_parser.add_argument("--collector", help="Filter by collector name")
     stats_parser.set_defaults(func=cmd_stats)
-    
+
+    # Serve command
+    serve_parser = subparsers.add_parser("serve", help="Start the HTTP API server")
+    serve_parser.add_argument(
+        "--host",
+        default="0.0.0.0",
+        help="Bind host (default: 0.0.0.0)"
+    )
+    serve_parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        dest="port",
+        help="Bind port (default: 8080, overridden by config.yaml api.port)"
+    )
+    serve_parser.add_argument(
+        "--config",
+        default="config.yaml",
+        help="Path to config.yaml (default: config.yaml)"
+    )
+    serve_parser.set_defaults(func=cmd_serve)
+
     # Parse and execute
     args = parser.parse_args()
     
