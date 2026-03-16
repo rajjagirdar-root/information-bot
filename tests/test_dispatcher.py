@@ -58,7 +58,7 @@ class SlowCollector(BaseCollector):
     """Takes longer than any reasonable timeout."""
 
     def fetch(self) -> dict:
-        time.sleep(30)
+        time.sleep(2)
         return {}
 
     def parse(self, raw_data: dict) -> list:

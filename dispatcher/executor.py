@@ -203,14 +203,18 @@ class TaskExecutor:
         Run collector.run() in a thread pool, raising TimeoutError if it
         takes longer than *timeout* seconds.
         """
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(collector.run)
-            try:
-                return future.result(timeout=timeout)
-            except concurrent.futures.TimeoutError:
-                raise TimeoutError(
-                    f"Collector did not complete within {timeout}s"
-                )
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        future = pool.submit(collector.run)
+        try:
+            result = future.result(timeout=timeout)
+            pool.shutdown(wait=False)
+            return result
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            pool.shutdown(wait=False)
+            raise TimeoutError(
+                f"Collector did not complete within {timeout}s"
+            )
 
     def _send_to_dlq(self, task: Task, result: TaskResult) -> None:
         """Forward a permanently-failed task result to the DLQ."""
