@@ -1,0 +1,17 @@
+[run]
+omit =
+    test_*.py
+    tests/*
+    example_*.py
+    cli.py
+    */site-packages/*
+    setup.py
+    conftest.py
+
+[report]
+exclude_lines =
+    pragma: no cover
+    def __repr__
+    if __name__ == .__main__.:
+    raise NotImplementedError
+    pass
