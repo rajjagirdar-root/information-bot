@@ -1,84 +1,17 @@
-# Byte-compiled / optimised / DLL files
+hn_stories.db
 __pycache__/
-*.py[cod]
-*$py.class
-
-# Distribution / packaging
+*.pyc
+*.pyo
+*.pyd
 .Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-share/python-wheels/
-*.egg-info/
-.installed.cfg
+*.so
 *.egg
-MANIFEST
-
-# Virtual environments
-venv/
-.venv/
-env/
-.env/
-ENV/
-env.bak/
-venv.bak/
-
-# Environment variables / secrets
-.env
-.env.*
-!.env.example
-
-# pytest / coverage
+*.egg-info/
+dist/
+build/
 .pytest_cache/
-.cache/
-htmlcov/
 .coverage
-.coverage.*
-coverage.xml
-*.cover
-*.py,cover
-
-# Jupyter Notebook
-.ipynb_checkpoints
-
-# mypy / type checkers
-.mypy_cache/
-.dmypy.json
-dmypy.json
-.pyre/
-.pytype/
-
-# IDEs
-.idea/
-.vscode/
-*.swp
-*.swo
-*~
-
-# macOS
-.DS_Store
-.AppleDouble
-.LSOverride
-
-# Windows
-Thumbs.db
-ehthumbs.db
-Desktop.ini
-
-# Logs
-*.log
-logs/
-
-# Local data / databases
+htmlcov/
 *.db
-*.sqlite3
 data/
+.DS_Store

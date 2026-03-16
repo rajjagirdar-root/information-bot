@@ -1,109 +1,89 @@
-# information-bot
+# Information Bot
 
-A lightweight Python-based information bot that answers questions using a structured knowledge base. Designed for simplicity, extensibility, and ease of deployment.
+A lightweight, extensible data collection bot with built-in observability features.
 
 ## Features
 
-- **Natural language query handling** – accepts free-text questions and returns relevant answers
-- **Pluggable knowledge base** – easily extend or replace the built-in knowledge base with your own data
-- **Text processing utilities** – tokenisation, normalisation, and relevance scoring built in
-- **Environment-based configuration** – all secrets and settings live in `.env`, never in code
-- **Test coverage** – pytest-based tests for core modules
+- **Extensible Collectors**: RSS, GitHub Trending, Hacker News, and more
+- **Structured Logging**: JSON-formatted logs with contextual metadata
+- **Metrics Collection**: Prometheus-compatible metrics (counters, gauges, histograms)
+- **Health Checks**: Liveness and readiness endpoints for orchestration
+- **Production Ready**: Thread-safe, tested, and documented
 
-## Installation
-
-### Prerequisites
-
-- Python 3.9+
-- `pip` or a virtual-environment manager of your choice
-
-### Steps
+## Quick Start
 
 ```bash
-# Clone the repository
-git clone https://github.com/rajjagirdar-root/information-bot.git
-cd information-bot
-
-# Create and activate a virtual environment
-python -m venv venv
-source venv/bin/activate   # Windows: venv\Scripts\activate
-
 # Install dependencies
 pip install -r requirements.txt
 
-# Copy the example environment file and fill in your values
-cp .env.example .env
+# Run a collector
+python test_rss.py
+
+# Run with observability
+python examples/integration_example.py
+
+# Run tests
+pytest tests/ -v
 ```
-
-## Usage
-
-### Interactive mode
-
-```bash
-python main.py
-```
-
-The bot enters an interactive prompt. Type your question and press **Enter**; type `exit` or `quit` to close.
-
-### Single query
-
-```bash
-python main.py --query "What is Python?"
-```
-
-### Programmatic use
-
-```python
-from bot import InformationBot
-
-bot = InformationBot()
-result = bot.answer("What is machine learning?")
-print(result["answer"])
-print(result["confidence"])
-```
-
-## Configuration
-
-All configuration is read from environment variables (or a `.env` file in the project root).
-
-| Variable | Default | Description |
-|---|---|---|
-| `BOT_NAME` | `InfoBot` | Display name used in prompts |
-| `MAX_RESULTS` | `3` | Maximum number of answers returned per query |
-| `CONFIDENCE_THRESHOLD` | `0.3` | Minimum relevance score to include a result |
-| `LOG_LEVEL` | `INFO` | Python logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
-| `KNOWLEDGE_BASE_PATH` | *(built-in)* | Path to a custom JSON knowledge base file |
-
-See `.env.example` for a ready-to-copy template.
 
 ## Project Structure
 
 ```
-information-bot/
-├── main.py              # CLI entry point
-├── bot.py               # Core bot logic
-├── knowledge_base.py    # Knowledge base loader and querying
-├── utils.py             # Text processing and formatting helpers
-├── requirements.txt     # Python dependencies
-├── .env.example         # Example environment variables
-├── tests/
-│   ├── test_bot.py
-│   ├── test_knowledge_base.py
-│   └── test_utils.py
-└── README.md
+├── collectors/          # Data collectors
+│   ├── base.py         # Base collector interface
+│   ├── rss.py          # RSS feed collector
+│   ├── github.py       # GitHub trending collector
+│   ├── hn.py           # Hacker News collector
+│   └── utils.py        # Shared utilities
+├── observability/       # Observability module
+│   ├── logger.py       # Structured JSON logging
+│   ├── metrics.py      # Metrics collection
+│   └── health.py       # Health checks
+├── docs/               # Documentation
+│   ├── OBSERVABILITY.md  # Observability guide
+│   ├── DEPLOYMENT.md     # Deployment guide
+│   └── MONITORING.md     # Monitoring guide
+├── examples/           # Example scripts
+├── tests/              # Test suite
+└── requirements.txt    # Python dependencies
 ```
 
-## Contributing
+## Documentation
 
-Contributions are welcome! Please follow these steps:
+- [Observability Guide](docs/OBSERVABILITY.md) - Logging, metrics, and health checks
+- [Deployment Guide](docs/DEPLOYMENT.md) - Docker and Kubernetes deployment
+- [Monitoring Guide](docs/MONITORING.md) - Prometheus alerts and Grafana dashboards
+- [PRD](PRD.md) - Product requirements document
 
-1. Fork the repository and create a feature branch (`git checkout -b feature/my-feature`)
-2. Make your changes with clear, focused commits
-3. Ensure all tests pass (`pytest`)
-4. Open a pull request against `main` with a clear description of your changes
+## Testing
 
-Please keep PRs focused – one feature or fix per PR makes review much faster.
+```bash
+# Run all tests
+pytest tests/ -v
+
+# Run with coverage
+pytest tests/ --cov=observability --cov-report=html
+
+# Run specific test file
+pytest tests/test_logging.py -v
+```
+
+## Examples
+
+```bash
+# Structured logging
+python examples/logging_example.py
+
+# Metrics collection
+python examples/metrics_example.py
+
+# Health checks
+python examples/health_example.py
+
+# Full integration
+python examples/integration_example.py
+```
 
 ## License
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+MIT
