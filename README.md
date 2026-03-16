@@ -1,6 +1,6 @@
 # Information Bot
 
-A lightweight, extensible data collection bot with built-in observability features.
+A lightweight, extensible data collection bot with built-in observability features and an HTTP API layer.
 
 ## Features
 
@@ -8,6 +8,7 @@ A lightweight, extensible data collection bot with built-in observability featur
 - **Structured Logging**: JSON-formatted logs with contextual metadata
 - **Metrics Collection**: Prometheus-compatible metrics (counters, gauges, histograms)
 - **Health Checks**: Liveness and readiness endpoints for orchestration
+- **HTTP API**: FastAPI-based management API (health, metrics, DLQ, collectors)
 - **Production Ready**: Thread-safe, tested, and documented
 
 ## Quick Start
@@ -22,8 +23,8 @@ python test_rss.py
 # Run with observability
 python examples/integration_example.py
 
-# Launch the terminal dashboard
-python cli.py dashboard
+# Start the HTTP API server (default port 8080)
+python cli.py serve
 
 # Run tests
 pytest tests/ -v
@@ -32,6 +33,9 @@ pytest tests/ -v
 ## Project Structure
 
 ```
+├── api/                 # HTTP API layer
+│   ├── __init__.py
+│   └── server.py        # FastAPI app + APIServer background thread
 ├── collectors/          # Data collectors
 │   ├── base.py         # Base collector interface
 │   ├── rss.py          # RSS feed collector
@@ -46,13 +50,106 @@ pytest tests/ -v
 │   ├── OBSERVABILITY.md  # Observability guide
 │   ├── DEPLOYMENT.md     # Deployment guide
 │   └── MONITORING.md     # Monitoring guide
-├── dashboard/          # Terminal dashboard (TUI)
-│   ├── tui.py          # Rich-based dashboard renderer
-│   ├── state.py        # State management & data aggregation
-│   └── dispatcher_stub.py  # Dispatcher stub interface
 ├── examples/           # Example scripts
 ├── tests/              # Test suite
 └── requirements.txt    # Python dependencies
+```
+
+## HTTP API
+
+### Starting the Server
+
+```bash
+# Default port 8080
+python cli.py serve
+
+# Custom host/port
+python cli.py serve --host 127.0.0.1 --port 9090
+
+# Port from config.yaml (api.port key)
+python cli.py serve --config config.yaml
+```
+
+The server runs as a **non-blocking background thread** alongside the scheduler.
+
+### Endpoints
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/health` | Liveness probe — always 200 while the process is alive |
+| `GET` | `/ready` | Readiness probe — runs all registered health checks (503 if unhealthy) |
+| `GET` | `/metrics` | Prometheus text-format metrics export |
+| `GET` | `/status` | Scheduler + collector status overview (JSON) |
+| `GET` | `/collectors` | List all registered collectors and their last run info |
+| `POST` | `/collectors/{name}/run` | Trigger a manual collector run |
+| `GET` | `/dlq` | DLQ contents and statistics |
+| `POST` | `/dlq/{id}/retry` | Retry a specific DLQ item |
+| `DELETE` | `/dlq` | Clear DLQ (all items, or those older than N days) |
+| `GET` | `/docs` | Interactive Swagger UI |
+
+### Example Requests
+
+```bash
+# Liveness check
+curl http://localhost:8080/health
+
+# Readiness (runs all registered health checks)
+curl http://localhost:8080/ready
+
+# Prometheus metrics
+curl http://localhost:8080/metrics
+
+# Scheduler + collector overview
+curl http://localhost:8080/status
+
+# List collectors
+curl http://localhost:8080/collectors
+
+# Trigger a manual run
+curl -X POST http://localhost:8080/collectors/rss/run
+
+# View DLQ (with optional filters)
+curl "http://localhost:8080/dlq?limit=50&source=rss"
+
+# Retry a DLQ item
+curl -X POST http://localhost:8080/dlq/ITEM_ID/retry
+
+# Clear all DLQ items
+curl -X DELETE http://localhost:8080/dlq
+
+# Clear DLQ items older than 7 days
+curl -X DELETE "http://localhost:8080/dlq?older_than_days=7"
+```
+
+### Security
+
+- **Input validation**: all path and query parameters are validated (length, pattern, range).
+- **Rate limiting**: POST endpoints are rate-limited to 10 requests per IP per 60 seconds (HTTP 429 on excess).
+- **No sensitive data**: raw item payloads are excluded from DLQ list responses.
+
+### Programmatic Usage
+
+```python
+from api.server import APIServer, set_dlq, register_collector, set_scheduler_status
+from collectors.dlq import FileDLQ
+
+# Wire up your DLQ
+set_dlq(FileDLQ("/var/log/dlq"))
+
+# Register collectors
+from collectors.rss import RSSCollector
+register_collector("rss", RSSCollector)
+
+# Publish scheduler status
+set_scheduler_status({"running": True, "next_run": "2024-01-01T00:00:00Z"})
+
+# Start non-blocking server
+server = APIServer(host="0.0.0.0", port=8080)
+server.start()
+
+# … main loop …
+
+server.stop()
 ```
 
 ## Documentation
@@ -67,6 +164,9 @@ pytest tests/ -v
 ```bash
 # Run all tests
 pytest tests/ -v
+
+# Run API tests only
+pytest tests/test_api.py -v
 
 # Run with coverage
 pytest tests/ --cov=observability --cov-report=html
@@ -90,63 +190,6 @@ python examples/health_example.py
 # Full integration
 python examples/integration_example.py
 ```
-
-## Terminal Dashboard (TUI)
-
-A live-updating terminal dashboard for orchestrating collectors and monitoring system health.
-
-### Launch
-
-```bash
-# Start the dashboard (blocking)
-python cli.py dashboard
-
-# With an in-memory Dead Letter Queue enabled
-python cli.py dashboard --with-dlq
-
-# Custom refresh interval (seconds)
-python cli.py dashboard --refresh 1.0
-```
-
-### Dashboard Panels
-
-| Panel | Description |
-|-------|-------------|
-| **Collector Jobs** | Active jobs with status (running/queued/paused/failed), item counts, error counts, last run time, and duration |
-| **Real-time Metrics** | Items collected, error rate, throughput (items/min), active collectors, uptime |
-| **Health Status** | Per-check health results (system resources, custom checks) with latency |
-| **Dead Letter Queue** | DLQ size and recent failures with source, error type, and retry count |
-| **Log Tail** | Rolling tail of the last 15 log entries with timestamp and level |
-
-### Keyboard Controls
-
-| Key | Action |
-|-----|--------|
-| `j` / `k` | Select next / previous collector |
-| `s` | Start selected collector |
-| `p` | Pause / resume selected collector |
-| `x` | Stop selected collector |
-| `r` | Trigger manual run for selected collector |
-| `d` | Retry oldest DLQ item |
-| `c` | Clear all DLQ items |
-| `f` | Force immediate refresh |
-| `Space` | Pause / resume display updates |
-| `q` | Quit dashboard |
-
-### Architecture
-
-```
-dashboard/
-├── __init__.py          # Public API
-├── tui.py               # Rich-based rendering + Dashboard class
-├── state.py             # DashboardState: data aggregation, orchestration controls
-└── dispatcher_stub.py   # Dispatcher stub (replaced when dispatcher PR merges)
-```
-
-- **Non-blocking**: The dashboard state poller runs in its own daemon thread.
-- **Observability integration**: Reads from `observability/metrics.py`, `observability/health.py`, and captures logs via a `logging.Handler`.
-- **Dispatcher integration**: Uses `dashboard/dispatcher_stub.py` which mirrors the real dispatcher interface. Drop-in replacement when `collectors/dispatcher.py` is merged.
-- **Testable**: All non-UI logic (`DashboardState`, `DispatcherStub`, render helpers) is covered by `tests/test_dashboard.py`.
 
 ## License
 

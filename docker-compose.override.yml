@@ -1,0 +1,45 @@
+# docker-compose.override.yml — local development overrides
+# Automatically merged with docker-compose.yml by `docker compose up`.
+#
+# Features:
+#   - Source code bind-mounted for hot-reload via watchdog
+#   - Debug logging enabled
+#   - Relaxed health-check timings to accommodate slower startup
+#   - Port 5678 exposed for debugpy (VS Code / PyCharm remote debugging)
+
+version: '3.8'
+
+services:
+  infobot:
+    build:
+      target: runtime
+    environment:
+      - LOG_LEVEL=DEBUG
+      - LOG_FORMAT=text
+      - ENV=development
+      - SCHEDULER_INTERVAL_SECONDS=60
+    volumes:
+      # Hot-reload: mount source directories so changes take effect immediately
+      - ./collectors:/app/collectors:ro
+      - ./storage:/app/storage:ro
+      - ./observability:/app/observability:ro
+      - ./main.py:/app/main.py:ro
+      - ./cli.py:/app/cli.py:ro
+      # Writable local data/logs
+      - ./data:/data
+      - ./logs:/logs
+    ports:
+      - "8080:8080"
+      - "5678:5678"   # debugpy
+    # Override healthcheck to be more lenient during development
+    healthcheck:
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    # Run with watchmedo for auto-restart on file changes (requires watchdog)
+    command: >
+      sh -c "pip install watchdog --quiet 2>/dev/null;
+             watchmedo auto-restart --directory=/app --pattern='*.py' --recursive -- python main.py
+             || python main.py"
+    restart: "no"
