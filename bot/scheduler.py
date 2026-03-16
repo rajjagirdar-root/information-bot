@@ -7,14 +7,20 @@ Features:
 - Loads configuration from config.yaml
 - Registers enabled collectors as cron jobs
 - Misfire grace period: skips misfired executions and logs a warning
+- Per-collector concurrency limits (max_concurrent_runs)
+- Per-collector jitter (jitter_seconds) to avoid thundering herd
+- Config hot-reloading via watchdog (reloads without restart)
 - Supports one-off manual triggers via run_collector()
 - Integrates with observability (structured logging, metrics, health checks)
-- Routes failed collector runs to the DLQ
+- Routes failed collector runs to the DLQ with full traceback
+- Prometheus metrics for scheduler lag (time between scheduled and actual run)
 """
 
 import importlib
 import logging
+import random
 import time
+import traceback
 from datetime import datetime
 from typing import Dict, List, Optional
 
@@ -41,16 +47,49 @@ def _build_job_id(collector_name: str) -> str:
     return f"collector_{collector_name}"
 
 
-def _run_collector_job(collector_name: str, timeout: int) -> None:
+def _run_collector_job(
+    collector_name: str,
+    timeout: int,
+    jitter_seconds: int = 0,
+    scheduled_time: Optional[float] = None,
+) -> None:
     """
     Wrapper executed by APScheduler for each scheduled collector run.
 
     Dynamically imports the collector module, instantiates and runs it,
-    records metrics, and sends failures to the DLQ.
+    records metrics, and sends failures to the DLQ with full traceback.
+
+    Args:
+        collector_name: Name of the collector to run.
+        timeout: Maximum run time in seconds.
+        jitter_seconds: Maximum random delay (seconds) before starting.
+        scheduled_time: Unix timestamp when the job was scheduled to fire
+                        (used to compute scheduler lag metric).
     """
     metrics = get_metrics_collector()
     dlq = _get_dlq()
+
+    # --- jitter ---
+    if jitter_seconds > 0:
+        delay = random.uniform(0, jitter_seconds)
+        logger.debug(
+            "Applying jitter delay",
+            extra={"collector": collector_name, "delay_seconds": round(delay, 2)},
+        )
+        time.sleep(delay)
+
     start = time.time()
+
+    # --- scheduler lag metric ---
+    if scheduled_time is not None:
+        lag_seconds = start - scheduled_time
+        metrics.histogram(
+            "scheduler.lag_seconds", labels={"collector": collector_name}
+        ).observe(lag_seconds)
+        logger.debug(
+            "Scheduler lag",
+            extra={"collector": collector_name, "lag_seconds": round(lag_seconds, 3)},
+        )
 
     logger.info("Starting scheduled run", extra={"collector": collector_name})
     metrics.counter("collector.runs.started", labels={"collector": collector_name}).inc()
@@ -105,6 +144,7 @@ def _run_collector_job(collector_name: str, timeout: int) -> None:
 
     except Exception as exc:
         duration_ms = (time.time() - start) * 1000
+        tb = traceback.format_exc()
         logger.error(
             "Collector run raised an exception",
             extra={
@@ -122,6 +162,7 @@ def _run_collector_job(collector_name: str, timeout: int) -> None:
             reason=str(exc),
             error_type=type(exc).__name__,
             source=collector_name,
+            metadata={"traceback": tb},
         )
         raise
 
@@ -178,6 +219,20 @@ def set_dlq(dlq) -> None:
     _dlq_instance = dlq
 
 
+def _scheduled_collector_wrapper(collector_name: str, timeout: int, jitter_seconds: int) -> None:
+    """
+    APScheduler job function that captures the actual fire time for lag tracking,
+    then delegates to _run_collector_job.
+    """
+    scheduled_time = time.time()
+    _run_collector_job(
+        collector_name,
+        timeout,
+        jitter_seconds=jitter_seconds,
+        scheduled_time=scheduled_time,
+    )
+
+
 class BotScheduler:
     """
     Manages the APScheduler-based collection scheduler.
@@ -189,14 +244,29 @@ class BotScheduler:
         scheduler.run_collector("hn")        # one-off trigger
         info = scheduler.get_status()
         scheduler.stop()
+
+    Hot-reload:
+        When watch=True (default when config_path is provided and watchdog is available),
+        the scheduler watches config.yaml for changes and automatically re-registers
+        collectors without restarting the process.
     """
 
-    def __init__(self, config_path: Optional[str] = None, config: Optional[BotConfig] = None):
+    def __init__(
+        self,
+        config_path: Optional[str] = None,
+        config: Optional[BotConfig] = None,
+        watch: bool = True,
+    ):
         """
         Args:
             config_path: Path to config.yaml. Uses default search if None.
             config: Pre-built BotConfig. Takes precedence over config_path.
+            watch: If True and watchdog is available, watch config_path for changes.
         """
+        self._config_path = config_path
+        self._watch = watch
+        self._file_observer = None
+
         if config is not None:
             self._config = config
         else:
@@ -206,7 +276,6 @@ class BotScheduler:
         executors = {"default": ThreadPoolExecutor(max_workers=4)}
         job_defaults = {
             "coalesce": True,       # only run once if multiple misfires
-            "max_instances": 1,     # prevent overlapping runs of the same job
             "misfire_grace_time": 60,  # skip and log if > 60 s late
         }
 
@@ -227,6 +296,8 @@ class BotScheduler:
         self._register_collectors()
         self._scheduler.start()
         self._register_health_check()
+        if self._watch and self._config_path is not None:
+            self._start_config_watcher()
         logger.info(
             "Scheduler started",
             extra={"registered": list(self._registered_collectors.keys())},
@@ -234,6 +305,7 @@ class BotScheduler:
 
     def stop(self) -> None:
         """Stop the scheduler (waits for running jobs to finish)."""
+        self._stop_config_watcher()
         if self._scheduler.running:
             self._scheduler.shutdown(wait=True)
             logger.info("Scheduler stopped")
@@ -250,6 +322,97 @@ class BotScheduler:
         enabled = self._config.get_enabled_collectors()
         for name, cfg in enabled.items():
             self._add_collector_job(name, cfg)
+
+    # ------------------------------------------------------------------
+    # Config hot-reload
+    # ------------------------------------------------------------------
+
+    def reload_config(self) -> None:
+        """
+        Reload configuration from disk and re-register collectors.
+
+        All existing scheduled jobs are removed and re-added from the new config.
+        The scheduler process keeps running — no restart needed.
+        """
+        if self._config_path is None:
+            logger.warning("Cannot reload config: no config_path set")
+            return
+
+        try:
+            new_config = load_config(self._config_path)
+        except Exception as exc:
+            logger.error(
+                "Failed to reload config; keeping existing config",
+                extra={"error": str(exc)},
+                exc_info=True,
+            )
+            return
+
+        logger.info("Reloading scheduler configuration", extra={"config_path": self._config_path})
+
+        for job_id in [_build_job_id(n) for n in list(self._registered_collectors.keys())]:
+            try:
+                self._scheduler.remove_job(job_id)
+            except Exception:
+                pass
+        self._registered_collectors.clear()
+
+        self._config = new_config
+        self._register_collectors()
+        logger.info(
+            "Scheduler configuration reloaded",
+            extra={"registered": list(self._registered_collectors.keys())},
+        )
+
+    def _start_config_watcher(self) -> None:
+        """Start a watchdog observer to watch config_path for changes."""
+        try:
+            from watchdog.observers import Observer
+            from watchdog.events import FileSystemEventHandler
+        except ImportError:
+            logger.debug(
+                "watchdog not installed; config hot-reload disabled. "
+                "Install watchdog to enable: pip install watchdog"
+            )
+            return
+
+        import os
+        config_path = os.path.abspath(self._config_path)
+        config_dir = os.path.dirname(config_path)
+        config_file = os.path.basename(config_path)
+        scheduler_ref = self
+
+        class _ConfigChangeHandler(FileSystemEventHandler):
+            def on_modified(self, event):
+                if not event.is_directory and os.path.basename(event.src_path) == config_file:
+                    logger.info(
+                        "Config file changed, reloading",
+                        extra={"path": event.src_path},
+                    )
+                    scheduler_ref.reload_config()
+
+            def on_created(self, event):
+                if not event.is_directory and os.path.basename(event.src_path) == config_file:
+                    logger.info(
+                        "Config file created, reloading",
+                        extra={"path": event.src_path},
+                    )
+                    scheduler_ref.reload_config()
+
+        self._file_observer = Observer()
+        self._file_observer.schedule(_ConfigChangeHandler(), path=config_dir, recursive=False)
+        self._file_observer.start()
+        logger.info("Config hot-reload watcher started", extra={"watching": config_path})
+
+    def _stop_config_watcher(self) -> None:
+        """Stop the watchdog observer if running."""
+        if self._file_observer is not None:
+            try:
+                self._file_observer.stop()
+                self._file_observer.join(timeout=5)
+            except Exception:
+                pass
+            self._file_observer = None
 
     def _add_collector_job(self, name: str, cfg: CollectorConfig) -> None:
         parts = cfg.schedule.strip().split()
@@ -270,17 +433,25 @@ class BotScheduler:
         )
 
         self._scheduler.add_job(
-            func=_run_collector_job,
+            func=_scheduled_collector_wrapper,
             trigger=trigger,
             id=_build_job_id(name),
             name=f"collect:{name}",
-            args=[name, cfg.timeout],
+            args=[name, cfg.timeout, cfg.jitter_seconds],
+            kwargs={},
+            max_instances=cfg.max_concurrent_runs,
             replace_existing=True,
         )
         self._registered_collectors[name] = cfg
         logger.info(
             "Registered collector job",
-            extra={"collector": name, "schedule": cfg.schedule, "timeout": cfg.timeout},
+            extra={
+                "collector": name,
+                "schedule": cfg.schedule,
+                "timeout": cfg.timeout,
+                "max_concurrent_runs": cfg.max_concurrent_runs,
+                "jitter_seconds": cfg.jitter_seconds,
+            },
         )
 
     # ------------------------------------------------------------------
@@ -308,7 +479,7 @@ class BotScheduler:
             )
 
         logger.info("Manual trigger", extra={"collector": collector_name})
-        _run_collector_job(collector_name, cfg.timeout)
+        _run_collector_job(collector_name, cfg.timeout, jitter_seconds=0)
 
     # ------------------------------------------------------------------
     # Status

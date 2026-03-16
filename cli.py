@@ -284,6 +284,51 @@ def cmd_checkpoint_cleanup(args):
     print(f"Cleaned up {deleted} old checkpoint(s)")
 
 
+def cmd_config_validate(args):
+    """Parse config.yaml and report errors without starting anything."""
+    import json as _json
+    from config.config import load_config, ConfigError
+
+    config_path = args.config
+    try:
+        config = load_config(config_path)
+    except FileNotFoundError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+    except ConfigError as e:
+        print(f"Config validation failed:\n  {e}", file=sys.stderr)
+        sys.exit(1)
+    except Exception as e:
+        print(f"Unexpected error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    enabled = config.get_enabled_collectors()
+    print("Config is valid.")
+    print(f"  Database path  : {config.database_path}")
+    print(f"  Log level      : {config.logging.level}")
+    print(f"  Collectors     : {len(config.collectors)} total, {len(enabled)} enabled")
+    for name, cfg in config.collectors.items():
+        status = "enabled" if cfg.enabled else "disabled"
+        print(f"    {name}: {cfg.schedule} [{status}] timeout={cfg.timeout}s "
+              f"max_concurrent={cfg.max_concurrent_runs} jitter={cfg.jitter_seconds}s")
+
+
+def cmd_config_schema(args):
+    """Generate config.schema.json from dataclasses and write to disk."""
+    import json as _json
+    from config.config import generate_schema
+
+    schema = generate_schema()
+    output_path = args.output or "config.schema.json"
+    try:
+        with open(output_path, "w") as f:
+            _json.dump(schema, f, indent=2)
+        print(f"Schema written to {output_path}")
+    except OSError as e:
+        print(f"Error writing schema: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
 def cmd_bot_status(args):
     """Show scheduler state and next run times per collector."""
     from config.config import load_config, ConfigError
@@ -440,6 +485,32 @@ def main():
     stats_parser.add_argument("--collector", help="Filter by collector name")
     stats_parser.set_defaults(func=cmd_stats)
 
+    # Config commands
+    config_parser = subparsers.add_parser("config", help="Configuration operations")
+    config_subparsers = config_parser.add_subparsers(dest="subcommand")
+
+    # config validate
+    config_validate_parser = config_subparsers.add_parser(
+        "validate", help="Validate config.yaml and report errors"
+    )
+    config_validate_parser.add_argument(
+        "--config",
+        default=None,
+        help="Path to config.yaml (default: config.yaml in current directory)"
+    )
+    config_validate_parser.set_defaults(func=cmd_config_validate)
+
+    # config schema
+    config_schema_parser = config_subparsers.add_parser(
+        "schema", help="Generate config.schema.json from dataclasses"
+    )
+    config_schema_parser.add_argument(
+        "--output",
+        default=None,
+        help="Output path for the schema file (default: config.schema.json)"
+    )
+    config_schema_parser.set_defaults(func=cmd_config_schema)
+
     # Bot commands
     bot_parser = subparsers.add_parser("bot", help="Scheduler and bot operations")
     bot_subparsers = bot_parser.add_subparsers(dest="subcommand")
@@ -481,6 +552,8 @@ def main():
             backfill_parser.print_help()
         elif args.command == "checkpoint":
             checkpoint_parser.print_help()
+        elif args.command == "config":
+            config_parser.print_help()
         elif args.command == "bot":
             bot_parser.print_help()
         sys.exit(1)

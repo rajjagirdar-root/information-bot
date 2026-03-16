@@ -15,21 +15,29 @@ logging:
 
 # Collector schedules and settings
 # Each key is the collector name (used for dynamic import and CLI commands).
-# schedule: standard 5-field cron expression (minute hour dom month dow)
-# timeout: maximum seconds a single collection run is allowed to take
-# enabled: set to false to disable without removing the entry
+# schedule:             standard 5-field cron expression (minute hour dom month dow)
+# timeout:              maximum seconds a single collection run is allowed to take
+# enabled:              set to false to disable without removing the entry
+# max_concurrent_runs:  max overlapping runs; 1 = no overlap (default)
+# jitter_seconds:       random delay (0..N seconds) before each run to avoid thundering herd
 collectors:
   github:
     enabled: true
     schedule: "0 */6 * * *"   # every 6 hours
     timeout: 30
+    max_concurrent_runs: 1
+    jitter_seconds: 0
 
   hn:
     enabled: true
     schedule: "0 * * * *"     # every hour
     timeout: 15
+    max_concurrent_runs: 1
+    jitter_seconds: 30
 
   rss:
     enabled: true
     schedule: "*/30 * * * *"  # every 30 minutes
     timeout: 20
+    max_concurrent_runs: 1
+    jitter_seconds: 15

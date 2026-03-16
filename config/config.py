@@ -7,6 +7,8 @@ Supports:
 - Database path configuration
 - Per-collector schedules (cron expressions)
 - Per-collector timeouts and enabled/disabled flags
+- Per-collector concurrency limits (max_concurrent_runs)
+- Per-collector jitter (jitter_seconds) to avoid thundering herd
 - Logging configuration (level, file, JSON format)
 - Clear validation error messages
 
@@ -24,10 +26,14 @@ Example config.yaml:
         enabled: true
         schedule: "0 */6 * * *"
         timeout: 30
+        max_concurrent_runs: 1
+        jitter_seconds: 0
       hn:
         enabled: true
         schedule: "0 * * * *"
         timeout: 15
+        max_concurrent_runs: 1
+        jitter_seconds: 30
 """
 
 import logging
@@ -81,6 +87,8 @@ class CollectorConfig:
     enabled: bool = True
     schedule: str = "0 * * * *"
     timeout: int = 30
+    max_concurrent_runs: int = 1
+    jitter_seconds: int = 0
     extra: Dict = field(default_factory=dict)
 
     def validate(self) -> None:
@@ -103,6 +111,18 @@ class CollectorConfig:
             raise ConfigError(
                 f"Collector '{self.name}': 'timeout' must be a positive integer, "
                 f"got {self.timeout!r}"
+            )
+
+        if not isinstance(self.max_concurrent_runs, int) or self.max_concurrent_runs < 1:
+            raise ConfigError(
+                f"Collector '{self.name}': 'max_concurrent_runs' must be a positive integer, "
+                f"got {self.max_concurrent_runs!r}"
+            )
+
+        if not isinstance(self.jitter_seconds, int) or self.jitter_seconds < 0:
+            raise ConfigError(
+                f"Collector '{self.name}': 'jitter_seconds' must be a non-negative integer, "
+                f"got {self.jitter_seconds!r}"
             )
 
 
@@ -143,16 +163,111 @@ def _parse_collectors(raw: dict) -> Dict[str, CollectorConfig]:
             raise ConfigError(
                 f"Collector '{name}' config must be a mapping, got {type(cfg).__name__}"
             )
-        known_keys = {"enabled", "schedule", "timeout"}
+        known_keys = {"enabled", "schedule", "timeout", "max_concurrent_runs", "jitter_seconds"}
         extra = {k: v for k, v in cfg.items() if k not in known_keys}
         collectors[name] = CollectorConfig(
             name=name,
             enabled=cfg.get("enabled", True),
             schedule=cfg.get("schedule", "0 * * * *"),
             timeout=cfg.get("timeout", 30),
+            max_concurrent_runs=cfg.get("max_concurrent_runs", 1),
+            jitter_seconds=cfg.get("jitter_seconds", 0),
             extra=extra,
         )
     return collectors
+
+
+def generate_schema() -> dict:
+    """
+    Generate a JSON Schema dict from the BotConfig dataclasses.
+
+    Returns:
+        A JSON Schema (draft-07) dict describing the config.yaml structure.
+    """
+    return {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "title": "information-bot configuration",
+        "description": "Configuration for the information-bot scheduler and collectors.",
+        "type": "object",
+        "properties": {
+            "database": {
+                "type": "object",
+                "description": "Database settings.",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path to the SQLite database file.",
+                        "default": "data/information_bot.db",
+                    }
+                },
+                "additionalProperties": False,
+            },
+            "logging": {
+                "type": "object",
+                "description": "Logging settings.",
+                "properties": {
+                    "level": {
+                        "type": "string",
+                        "description": "Log level.",
+                        "enum": sorted(VALID_LOG_LEVELS),
+                        "default": "INFO",
+                    },
+                    "file": {
+                        "type": ["string", "null"],
+                        "description": "Optional path to log file. Null = stderr only.",
+                        "default": None,
+                    },
+                    "json_format": {
+                        "type": "boolean",
+                        "description": "Emit logs as JSON.",
+                        "default": True,
+                    },
+                },
+                "additionalProperties": False,
+            },
+            "collectors": {
+                "type": "object",
+                "description": "Per-collector configuration. Keys are collector names.",
+                "additionalProperties": {
+                    "type": "object",
+                    "description": "Configuration for a single collector.",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "Whether this collector is active.",
+                            "default": True,
+                        },
+                        "schedule": {
+                            "type": "string",
+                            "description": "5-field cron expression (minute hour dom month dow).",
+                            "default": "0 * * * *",
+                            "examples": ["0 * * * *", "0 */6 * * *", "*/15 * * * *"],
+                        },
+                        "timeout": {
+                            "type": "integer",
+                            "description": "Maximum run time in seconds before the collector is considered timed out.",
+                            "minimum": 1,
+                            "default": 30,
+                        },
+                        "max_concurrent_runs": {
+                            "type": "integer",
+                            "description": "Maximum number of overlapping runs allowed. Set to 1 to prevent concurrent executions.",
+                            "minimum": 1,
+                            "default": 1,
+                        },
+                        "jitter_seconds": {
+                            "type": "integer",
+                            "description": "Random delay (0..jitter_seconds) added before each run to avoid thundering herd.",
+                            "minimum": 0,
+                            "default": 0,
+                        },
+                    },
+                    "additionalProperties": True,
+                },
+            },
+        },
+        "additionalProperties": False,
+    }
 
 
 def load_config(path: Optional[str] = None) -> BotConfig:

@@ -158,7 +158,7 @@ class TestRunCollector:
 
         with patch("bot.scheduler._run_collector_job") as mock_run:
             scheduler.run_collector("hn")
-            mock_run.assert_called_once_with("hn", 10)
+            mock_run.assert_called_once_with("hn", 10, jitter_seconds=0)
 
     def test_run_disabled_collector_still_works(self):
         """Disabled collectors are still in config and can be triggered manually."""
@@ -167,7 +167,7 @@ class TestRunCollector:
 
         with patch("bot.scheduler._run_collector_job") as mock_run:
             scheduler.run_collector("github")
-            mock_run.assert_called_once_with("github", 30)
+            mock_run.assert_called_once_with("github", 30, jitter_seconds=0)
 
     def test_run_collector_error_propagates(self):
         config = _make_config()
