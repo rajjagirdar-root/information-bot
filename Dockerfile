@@ -29,6 +29,8 @@ COPY --chown=infobot:infobot collectors/ ./collectors/
 COPY --chown=infobot:infobot storage/ ./storage/
 COPY --chown=infobot:infobot observability/ ./observability/
 COPY --chown=infobot:infobot cli.py ./
+COPY --chown=infobot:infobot main.py ./
+COPY --chown=infobot:infobot scripts/healthcheck.sh ./scripts/healthcheck.sh
 
 # Create data and log directories
 RUN mkdir -p /data /logs && chown -R infobot:infobot /data /logs
@@ -37,11 +39,7 @@ USER infobot
 
 EXPOSE 8080
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD python -c "\
-import urllib.request, sys; \
-try: \
-    urllib.request.urlopen('http://localhost:8080/health', timeout=4); sys.exit(0) \
-except: sys.exit(1)"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD ["sh", "/app/scripts/healthcheck.sh"]
 
-CMD ["python", "cli.py"]
+CMD ["python", "main.py"]
