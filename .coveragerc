@@ -1,0 +1,27 @@
+[run]
+omit =
+    # Legacy test files at repo root (superseded by tests/ directory)
+    test_deduplication.py
+    test_dlq.py
+    test_integration.py
+    test_rss.py
+    test_validation.py
+    # Example/demo scripts — not production code
+    example_enhanced_collector.py
+    # Entrypoint scripts — integration-tested via Docker, not unit-tested
+    main.py
+    cli.py
+    # Test infrastructure
+    tests/*
+    */__pycache__/*
+    setup.py
+    conftest.py
+
+[report]
+exclude_lines =
+    pragma: no cover
+    def __repr__
+    raise AssertionError
+    raise NotImplementedError
+    if __name__ == .__main__.:
+    pass
