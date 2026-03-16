@@ -284,6 +284,69 @@ def cmd_checkpoint_cleanup(args):
     print(f"Cleaned up {deleted} old checkpoint(s)")
 
 
+def cmd_bot_status(args):
+    """Show scheduler state and next run times per collector."""
+    from config.config import load_config, ConfigError
+    from bot.scheduler import BotScheduler
+
+    try:
+        config = load_config(args.config)
+    except (ConfigError, FileNotFoundError) as e:
+        print(f"Error loading config: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    scheduler = BotScheduler(config=config)
+    scheduler.start()
+
+    status = scheduler.get_status()
+    enabled = config.get_enabled_collectors()
+
+    print("Bot Scheduler Status")
+    print("=" * 60)
+    print(f"Running: {status['running']}")
+    print(f"Enabled collectors: {len(enabled)}")
+    print()
+
+    if not status["jobs"]:
+        print("No scheduled jobs registered.")
+    else:
+        print(f"{'Collector':<20} {'Schedule':<20} {'Next Run'}")
+        print("-" * 70)
+        for job in status["jobs"]:
+            collector_name = job["name"].replace("collect:", "")
+            cfg = enabled.get(collector_name)
+            schedule = cfg.schedule if cfg else "unknown"
+            next_run = job["next_run_time"] or "N/A"
+            print(f"{collector_name:<20} {schedule:<20} {next_run}")
+
+    scheduler.stop()
+
+
+def cmd_bot_run(args):
+    """Immediately trigger a collector."""
+    from config.config import load_config, ConfigError
+    from bot.scheduler import BotScheduler
+
+    try:
+        config = load_config(args.config)
+    except (ConfigError, FileNotFoundError) as e:
+        print(f"Error loading config: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    scheduler = BotScheduler(config=config)
+
+    try:
+        print(f"Running collector: {args.collector}")
+        scheduler.run_collector(args.collector)
+        print(f"Collector '{args.collector}' completed successfully.")
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+    except Exception as e:
+        print(f"Collector '{args.collector}' failed: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
 def cmd_stats(args):
     """Show database statistics."""
     db = Database(args.db)
@@ -376,7 +439,34 @@ def main():
     stats_parser = subparsers.add_parser("stats", help="Show statistics")
     stats_parser.add_argument("--collector", help="Filter by collector name")
     stats_parser.set_defaults(func=cmd_stats)
-    
+
+    # Bot commands
+    bot_parser = subparsers.add_parser("bot", help="Scheduler and bot operations")
+    bot_subparsers = bot_parser.add_subparsers(dest="subcommand")
+
+    # bot status
+    bot_status_parser = bot_subparsers.add_parser(
+        "status", help="Show scheduler state and next run times"
+    )
+    bot_status_parser.add_argument(
+        "--config",
+        default=None,
+        help="Path to config.yaml (default: config.yaml in current directory)"
+    )
+    bot_status_parser.set_defaults(func=cmd_bot_status)
+
+    # bot run
+    bot_run_parser = bot_subparsers.add_parser(
+        "run", help="Immediately trigger a collector"
+    )
+    bot_run_parser.add_argument("collector", help="Collector name to run")
+    bot_run_parser.add_argument(
+        "--config",
+        default=None,
+        help="Path to config.yaml (default: config.yaml in current directory)"
+    )
+    bot_run_parser.set_defaults(func=cmd_bot_run)
+
     # Parse and execute
     args = parser.parse_args()
     
@@ -391,6 +481,8 @@ def main():
             backfill_parser.print_help()
         elif args.command == "checkpoint":
             checkpoint_parser.print_help()
+        elif args.command == "bot":
+            bot_parser.print_help()
         sys.exit(1)
 
 
