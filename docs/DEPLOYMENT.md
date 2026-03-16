@@ -175,121 +175,107 @@ config = load_config()
 
 ## Docker Deployment
 
-### Dockerfile
+The repository ships with a production-ready `Dockerfile`, `docker-compose.yml`, `.env.example`, and `Makefile`. Follow the steps below to get started.
 
-Create `Dockerfile`:
+### Quick start
 
-```dockerfile
-FROM python:3.10-slim
+```bash
+# 1. Copy and edit the environment file
+cp .env.example .env
+$EDITOR .env          # Set GITHUB_TOKEN and any other required vars
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    gcc \
-    && rm -rf /var/lib/apt/lists/*
+# 2. Create local mount directories
+mkdir -p data logs
 
-# Create app user
-RUN useradd -m -u 1000 infobot
+# 3. Build and start
+make build
+make run
 
-# Set working directory
-WORKDIR /app
-
-# Copy requirements and install
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Copy application code
-COPY --chown=infobot:infobot . .
-
-# Create data and log directories
-RUN mkdir -p /data /logs && chown -R infobot:infobot /data /logs
-
-# Switch to non-root user
-USER infobot
-
-# Expose ports
-EXPOSE 8080
-
-# Health check
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD python -c "from observability import get_health_checker; \
-                   import sys; \
-                   h = get_health_checker().liveness(); \
-                   sys.exit(0 if h.status.value == 'healthy' else 1)" || exit 1
-
-# Run application
-CMD ["python", "main.py"]
+# 4. Verify health
+curl http://localhost:8080/health
 ```
 
-### Docker Compose
+### Dockerfile overview
 
-Create `docker-compose.yml`:
+The `Dockerfile` uses a **two-stage build**:
 
-```yaml
-version: '3.8'
+| Stage | Base image | Purpose |
+|-------|-----------|---------|
+| `builder` | `python:3.11-slim` | Install dependencies into `/install` |
+| `runtime` | `python:3.11-slim` | Copy installed packages + application code only |
 
-services:
-  infobot:
-    build: .
-    container_name: information-bot
-    restart: unless-stopped
-    environment:
-      - ENV=production
-      - LOG_LEVEL=INFO
-      - LOG_FILE=/logs/app.log
-      - DATABASE_PATH=/data/infobot.db
-    volumes:
-      - ./data:/data
-      - ./logs:/logs
-      - ./config.yaml:/app/config.yaml:ro
-    ports:
-      - "8080:8080"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health/live"]
-      interval: 30s
-      timeout: 3s
-      retries: 3
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10m"
-        max-file: "3"
-  
-  prometheus:
-    image: prom/prometheus:latest
-    container_name: prometheus
-    volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - prometheus-data:/prometheus
-    ports:
-      - "9090:9090"
-    command:
-      - '--config.file=/etc/prometheus/prometheus.yml'
-      - '--storage.tsdb.path=/prometheus'
-    depends_on:
-      - infobot
+Key properties:
+- Runs as non-root user `infobot` (UID 1000)
+- Only `collectors/`, `storage/`, `observability/`, and `cli.py` are copied into the image
+- Built-in `HEALTHCHECK` polls `GET /health` every 30 s
 
-volumes:
-  prometheus-data:
-```
+### Makefile targets
 
-### Build and Run
+| Target | Description |
+|--------|-------------|
+| `make build` | Build the Docker image (`information-bot:latest`) |
+| `make run` | Start all services with `docker compose up -d` |
+| `make test` | Run the full test suite inside a throwaway container |
+| `make logs` | Tail the container log stream |
+| `make shell` | Open an interactive shell in the running container |
+| `make clean` | Stop containers and remove volumes / local image |
+
+### Environment variables reference
+
+Copy `.env.example` to `.env` and override values as needed.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ENV` | `production` | Runtime environment (`production`, `staging`, `development`) |
+| `API_PORT` | `8080` | Port exposed by the health/metrics HTTP server |
+| `DATABASE_PATH` | `/data/infobot.db` | Path to the SQLite database inside the container |
+| `LOG_LEVEL` | `INFO` | Log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+| `LOG_FILE` | `/logs/app.log` | Log file path (empty = stdout only) |
+| `LOG_FORMAT` | `json` | Log format (`json` or `text`) |
+| `COLLECTOR_TIMEOUT` | `60` | HTTP timeout in seconds per collector request |
+| `COLLECTOR_RETRIES` | `3` | Retry attempts on transient failures |
+| `COLLECTOR_CONCURRENCY` | `5` | Max concurrent collectors |
+| `GITHUB_TOKEN` | _(empty)_ | GitHub PAT — increases API rate limit |
+| `HN_STORY_LIMIT` | `30` | Max Hacker News stories fetched per run |
+| `METRICS_ENABLED` | `true` | Expose Prometheus-compatible `/metrics` endpoint |
+
+### Build and run manually
 
 ```bash
 # Build image
-docker build -t information-bot:latest .
+docker build --target runtime -t information-bot:latest .
 
-# Run with docker-compose
-docker-compose up -d
+# Run with docker compose
+docker compose up -d
 
 # View logs
-docker-compose logs -f infobot
+docker compose logs -f infobot
 
 # Check health
-curl http://localhost:8080/health/ready
+curl http://localhost:8080/health
 
 # Stop
-docker-compose down
+docker compose down
 ```
+
+### Production checklist
+
+**Secrets management**
+- [ ] Never commit `.env` to source control (it is in `.gitignore`)
+- [ ] Rotate `GITHUB_TOKEN` regularly; use short-lived tokens where possible
+- [ ] In CI/CD, inject secrets via your platform's secret store (GitHub Actions Secrets, Vault, AWS SSM, etc.)
+- [ ] In Kubernetes, use `kind: Secret` and mount as env vars — do not bake secrets into the image
+
+**Log rotation**
+- [ ] The `docker-compose.yml` logging driver is set to `json-file` with `max-size=10m` and `max-file=5`
+- [ ] For host-level rotation, configure `/etc/logrotate.d/infobot` or use a log-shipping sidecar
+- [ ] Set `LOG_FORMAT=json` in production to enable structured log aggregation (ELK, Loki, Splunk)
+
+**Monitoring**
+- [ ] Confirm `/health` returns HTTP 200 and `"status": "healthy"` before routing traffic
+- [ ] Scrape `/metrics` with Prometheus (port `API_PORT`)
+- [ ] Set alerts for `HighErrorRate`, `CollectorDown`, and `HighMemoryUsage` (see [Monitoring Setup](#monitoring-setup))
+- [ ] Review container resource limits (`docker stats` or k8s resource quotas)
 
 ---
 

@@ -3,7 +3,7 @@
 Information Bot CLI
 
 Command-line interface for managing data collection, backfill operations,
-and checkpoint recovery.
+checkpoint recovery, and serving the HTTP API.
 """
 
 import argparse
@@ -284,6 +284,112 @@ def cmd_checkpoint_cleanup(args):
     print(f"Cleaned up {deleted} old checkpoint(s)")
 
 
+def cmd_serve(args):
+    """Start the HTTP API server."""
+    import signal
+
+    try:
+        from api.server import APIServer
+    except ImportError as exc:
+        print(f"Error: FastAPI dependencies not installed. Run: pip install fastapi uvicorn\n{exc}", file=sys.stderr)
+        sys.exit(1)
+
+    host = args.host
+    port = args.port
+
+    if port is None:
+        port = 8080
+        try:
+            import yaml
+            config_path = Path(args.config)
+            if config_path.exists():
+                with open(config_path) as f:
+                    cfg = yaml.safe_load(f) or {}
+                port = cfg.get("api", {}).get("port", port)
+        except Exception:
+            pass
+
+    print(f"Starting Information Bot API on {host}:{port}")
+    print("Press Ctrl+C to stop.")
+
+    server = APIServer(host=host, port=port)
+    stop_event = __import__("threading").Event()
+
+    def _handle_signal(signum, frame):
+        print("\nShutting down API server...")
+        stop_event.set()
+
+    signal.signal(signal.SIGINT, _handle_signal)
+    signal.signal(signal.SIGTERM, _handle_signal)
+
+    server.start()
+    stop_event.wait()
+    server.stop()
+
+
+def cmd_bot_status(args):
+    """Show scheduler state and next run times per collector."""
+    from config.config import load_config, ConfigError
+    from bot.scheduler import BotScheduler
+
+    try:
+        config = load_config(args.config)
+    except (ConfigError, FileNotFoundError) as e:
+        print(f"Error loading config: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    scheduler = BotScheduler(config=config)
+    scheduler.start()
+
+    status = scheduler.get_status()
+    enabled = config.get_enabled_collectors()
+
+    print("Bot Scheduler Status")
+    print("=" * 60)
+    print(f"Running: {status['running']}")
+    print(f"Enabled collectors: {len(enabled)}")
+    print()
+
+    if not status["jobs"]:
+        print("No scheduled jobs registered.")
+    else:
+        print(f"{'Collector':<20} {'Schedule':<20} {'Next Run'}")
+        print("-" * 70)
+        for job in status["jobs"]:
+            collector_name = job["name"].replace("collect:", "")
+            cfg = enabled.get(collector_name)
+            schedule = cfg.schedule if cfg else "unknown"
+            next_run = job["next_run_time"] or "N/A"
+            print(f"{collector_name:<20} {schedule:<20} {next_run}")
+
+    scheduler.stop()
+
+
+def cmd_bot_run(args):
+    """Immediately trigger a collector."""
+    from config.config import load_config, ConfigError
+    from bot.scheduler import BotScheduler
+
+    try:
+        config = load_config(args.config)
+    except (ConfigError, FileNotFoundError) as e:
+        print(f"Error loading config: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    scheduler = BotScheduler(config=config)
+
+    try:
+        print(f"Running collector: {args.collector}")
+        scheduler.run_collector(args.collector)
+        print(f"Collector '{args.collector}' completed successfully.")
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+    except Exception as e:
+        print(f"Collector '{args.collector}' failed: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
 def cmd_stats(args):
     """Show database statistics."""
     db = Database(args.db)
@@ -443,6 +549,26 @@ def main():
     )
     dashboard_parser.set_defaults(func=cmd_dashboard)
 
+    # Serve command
+    serve_parser = subparsers.add_parser("serve", help="Start the HTTP API server")
+    serve_parser.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0)")
+    serve_parser.add_argument("--port", type=int, default=None, dest="port", help="Bind port (default: 8080)")
+    serve_parser.add_argument("--config", default="config.yaml", help="Path to config.yaml")
+    serve_parser.set_defaults(func=cmd_serve)
+
+    # Bot commands
+    bot_parser = subparsers.add_parser("bot", help="Scheduler and bot operations")
+    bot_subparsers = bot_parser.add_subparsers(dest="subcommand")
+
+    bot_status_parser = bot_subparsers.add_parser("status", help="Show scheduler state and next run times")
+    bot_status_parser.add_argument("--config", default=None, help="Path to config.yaml")
+    bot_status_parser.set_defaults(func=cmd_bot_status)
+
+    bot_run_parser = bot_subparsers.add_parser("run", help="Immediately trigger a collector")
+    bot_run_parser.add_argument("collector", help="Collector name to run")
+    bot_run_parser.add_argument("--config", default=None, help="Path to config.yaml")
+    bot_run_parser.set_defaults(func=cmd_bot_run)
+
     # Parse and execute
     args = parser.parse_args()
     
@@ -459,6 +585,8 @@ def main():
             checkpoint_parser.print_help()
         elif args.command == "dashboard":
             dashboard_parser.print_help()
+        elif args.command == "bot":
+            bot_parser.print_help()
         sys.exit(1)
 
 
