@@ -1,0 +1,75 @@
+# docker-compose.prod.yml — production configuration
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# Pre-requisites:
+#   Create Docker secrets before deploying:
+#     echo "your_github_token" | docker secret create github_token -
+#
+# Features:
+#   - Resource limits (CPU + memory)
+#   - Read-only root filesystem (writable tmpfs for /tmp only)
+#   - Secrets injected via Docker secrets (not env vars)
+#   - No-new-privileges security option
+#   - Explicit restart policy with backoff
+
+version: '3.8'
+
+secrets:
+  github_token:
+    external: true   # Pre-created with: docker secret create github_token -
+
+services:
+  infobot:
+    image: information-bot:${IMAGE_TAG:-latest}
+    restart: on-failure:5
+    secrets:
+      - github_token
+    environment:
+      - DATABASE_PATH=/data/infobot.db
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - LOG_FORMAT=json
+      - LOG_FILE=/logs/app.log
+      - API_PORT=8080
+      - ENV=production
+      - COLLECTOR_TIMEOUT=${COLLECTOR_TIMEOUT:-60}
+      - COLLECTOR_RETRIES=${COLLECTOR_RETRIES:-3}
+      - METRICS_ENABLED=true
+      # Read the secret from the Docker secrets mount path
+      - GITHUB_TOKEN_FILE=/run/secrets/github_token
+    volumes:
+      - infobot_data:/data
+      - infobot_logs:/logs
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"   # Bind to loopback only; use a reverse proxy
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+        reservations:
+          cpus: "0.25"
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "sh", "/app/scripts/healthcheck.sh"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  infobot_data:
+    driver: local
+  infobot_logs:
+    driver: local
