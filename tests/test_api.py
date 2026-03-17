@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from api.server import (
     create_app,
     set_dlq,
+    set_api_key,
     register_collector,
     set_scheduler_status,
     get_dlq,
@@ -21,6 +22,7 @@ from api.server import (
     _registry_lock,
     _scheduler_lock,
     _post_limiter,
+    _delete_dlq_limiter,
 )
 from collectors.dlq import InMemoryDLQ
 from observability.health import get_health_checker, HealthCheck
@@ -42,9 +44,14 @@ def reset_state():
     # Reset scheduler status
     with _scheduler_lock:
         _scheduler_status.clear()
-    # Reset rate limiter
+    # Reset rate limiters
     _post_limiter._store.clear()
+    _delete_dlq_limiter._store.clear()
+    # Clear any API key
+    set_api_key(None)
     yield
+    # Restore after test
+    set_api_key(None)
 
 
 @pytest.fixture()
@@ -443,3 +450,201 @@ class TestInputValidation:
     def test_collector_name_path_injection(self, client):
         resp = client.post("/collectors/%2F%2Fetc%2Fpasswd/run")
         assert resp.status_code in (404, 422)
+
+
+# ---------------------------------------------------------------------------
+# API key authentication
+# ---------------------------------------------------------------------------
+
+
+class TestAPIKeyAuth:
+    def test_no_key_configured_allows_all(self, client):
+        """When no API key is configured, all requests pass through."""
+        resp = client.get("/status")
+        assert resp.status_code == 200
+
+    def test_key_required_returns_401_without_header(self):
+        app = create_app(config={"api": {"api_key": "secret-key"}})
+        with TestClient(app) as c:
+            resp = c.get("/status")
+            assert resp.status_code == 401
+
+    def test_key_required_returns_401_with_wrong_key(self):
+        app = create_app(config={"api": {"api_key": "secret-key"}})
+        with TestClient(app) as c:
+            resp = c.get("/status", headers={"X-API-Key": "wrong"})
+            assert resp.status_code == 401
+
+    def test_key_required_allows_correct_key(self):
+        app = create_app(config={"api": {"api_key": "secret-key"}})
+        with TestClient(app) as c:
+            resp = c.get("/status", headers={"X-API-Key": "secret-key"})
+            assert resp.status_code == 200
+
+    def test_health_bypasses_auth(self):
+        app = create_app(config={"api": {"api_key": "secret-key"}})
+        with TestClient(app) as c:
+            assert c.get("/health").status_code == 200
+
+    def test_ready_bypasses_auth(self):
+        app = create_app(config={"api": {"api_key": "secret-key"}})
+        with TestClient(app) as c:
+            assert c.get("/ready").status_code == 200
+
+    def test_env_var_api_key(self, monkeypatch):
+        monkeypatch.setenv("API_KEY", "env-key")
+        app = create_app()
+        with TestClient(app) as c:
+            assert c.get("/status").status_code == 401
+            assert c.get("/status", headers={"X-API-Key": "env-key"}).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Configurable rate limits
+# ---------------------------------------------------------------------------
+
+
+class TestConfigurableRateLimits:
+    def test_post_limit_from_config(self):
+        """Custom post limit from config: 2 calls, then 429."""
+        app = create_app(config={"api": {"rate_limit": {"post_max_calls": 2, "post_window_seconds": 60}}})
+        mock_cls = MagicMock(side_effect=RuntimeError("fail"))
+        register_collector("rl_cfg", mock_cls)
+        with TestClient(app) as c:
+            statuses = [c.post("/collectors/rl_cfg/run").status_code for _ in range(4)]
+        assert 429 in statuses
+
+    def test_delete_dlq_limit_triggers(self, client):
+        """DELETE /dlq has a stricter separate limiter (default 3/60s)."""
+        _delete_dlq_limiter._store.clear()
+        _delete_dlq_limiter.configure(max_calls=2, window_seconds=60)
+        statuses = [client.delete("/dlq").status_code for _ in range(4)]
+        assert 429 in statuses
+
+
+# ---------------------------------------------------------------------------
+# Request/response logging middleware
+# ---------------------------------------------------------------------------
+
+
+class TestRequestLogging:
+    def test_x_request_id_header_present(self, client):
+        resp = client.get("/health")
+        assert "x-request-id" in resp.headers
+
+    def test_x_request_id_is_uuid(self, client):
+        import uuid as _uuid
+        resp = client.get("/health")
+        request_id = resp.headers.get("x-request-id", "")
+        _uuid.UUID(request_id)  # raises ValueError if not valid UUID
+
+    def test_each_request_gets_unique_id(self, client):
+        id1 = client.get("/health").headers.get("x-request-id")
+        id2 = client.get("/health").headers.get("x-request-id")
+        assert id1 != id2
+
+
+# ---------------------------------------------------------------------------
+# GET /metrics/json
+# ---------------------------------------------------------------------------
+
+
+class TestMetricsJsonEndpoint:
+    def test_metrics_json_returns_200(self, client):
+        resp = client.get("/metrics/json")
+        assert resp.status_code == 200
+
+    def test_metrics_json_content_type_is_json(self, client):
+        resp = client.get("/metrics/json")
+        assert "application/json" in resp.headers["content-type"]
+
+    def test_metrics_json_has_expected_keys(self, client):
+        data = client.get("/metrics/json").json()
+        assert "metadata" in data
+        assert "counters" in data
+        assert "gauges" in data
+        assert "histograms" in data
+
+    def test_metrics_json_metadata_has_timestamp(self, client):
+        data = client.get("/metrics/json").json()
+        assert "timestamp" in data["metadata"]
+        assert "uptime_seconds" in data["metadata"]
+
+    def test_metrics_json_reflects_counters(self, client):
+        from observability.metrics import get_metrics_collector
+        mc = get_metrics_collector()
+        mc.counter("json_test_counter", labels={"t": "1"}).inc(42)
+        data = client.get("/metrics/json").json()
+        counter_keys = list(data["counters"].keys())
+        assert any("json_test_counter" in k for k in counter_keys)
+
+
+# ---------------------------------------------------------------------------
+# OpenAPI docs customization
+# ---------------------------------------------------------------------------
+
+
+class TestOpenAPIDocs:
+    def test_openapi_docs_endpoint(self, client):
+        resp = client.get("/docs")
+        assert resp.status_code == 200
+
+    def test_openapi_schema_has_title(self, client):
+        schema = client.get("/openapi.json").json()
+        assert "title" in schema["info"]
+        assert "Information Bot" in schema["info"]["title"]
+
+    def test_openapi_schema_has_description(self, client):
+        schema = client.get("/openapi.json").json()
+        assert "description" in schema["info"]
+        assert len(schema["info"]["description"]) > 0
+
+    def test_openapi_schema_has_version(self, client):
+        schema = client.get("/openapi.json").json()
+        assert "version" in schema["info"]
+
+    def test_openapi_custom_title_from_config(self):
+        app = create_app(config={"api": {"title": "My Custom API"}})
+        with TestClient(app) as c:
+            schema = c.get("/openapi.json").json()
+            assert schema["info"]["title"] == "My Custom API"
+
+
+# ---------------------------------------------------------------------------
+# APIServer lifecycle (graceful shutdown)
+# ---------------------------------------------------------------------------
+
+
+class TestAPIServerLifecycle:
+    def test_server_starts_and_is_running(self):
+        from api.server import APIServer
+        import socket
+
+        def _free_port():
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                return s.getsockname()[1]
+
+        port = _free_port()
+        server = APIServer(host="127.0.0.1", port=port)
+        server.start()
+        started = server.wait_ready(timeout=5.0)
+        assert started, "Server did not start within 5 seconds"
+        assert server.is_running()
+        server.stop(drain_timeout=5.0)
+
+    def test_server_stop_makes_is_running_false(self):
+        from api.server import APIServer
+        import socket
+
+        def _free_port():
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                return s.getsockname()[1]
+
+        port = _free_port()
+        server = APIServer(host="127.0.0.1", port=port)
+        server.start()
+        server.wait_ready(timeout=5.0)
+        server.stop(drain_timeout=5.0)
+        assert not server.is_running()

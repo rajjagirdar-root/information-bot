@@ -7,19 +7,30 @@ Exposes health, metrics, status, collector management, and DLQ endpoints.
 Runs as a background thread alongside the scheduler — non-blocking.
 """
 
+import logging
+import os
 import threading
 import time
+import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Path, Query, Request, Response
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from observability.health import get_health_checker, HealthStatus
 from observability.metrics import get_metrics_collector
+from observability.logger import get_logger
 from collectors.dlq import InMemoryDLQ, DeadLetterQueue
+
+
+# ---------------------------------------------------------------------------
+# Module logger
+# ---------------------------------------------------------------------------
+
+_logger = get_logger("api.server")
 
 
 # ---------------------------------------------------------------------------
@@ -35,6 +46,11 @@ class _RateLimiter:
         self._store: Dict[str, List[float]] = {}
         self._lock = threading.Lock()
 
+    def configure(self, max_calls: int, window_seconds: float) -> None:
+        with self._lock:
+            self._max = max_calls
+            self._window = window_seconds
+
     def is_allowed(self, key: str) -> bool:
         now = time.time()
         with self._lock:
@@ -49,6 +65,36 @@ class _RateLimiter:
 
 
 _post_limiter = _RateLimiter(max_calls=10, window_seconds=60.0)
+_delete_dlq_limiter = _RateLimiter(max_calls=3, window_seconds=60.0)
+
+
+# ---------------------------------------------------------------------------
+# API key auth state
+# ---------------------------------------------------------------------------
+
+_api_key: Optional[str] = None
+_api_key_lock = threading.Lock()
+
+
+def set_api_key(key: Optional[str]) -> None:
+    global _api_key
+    with _api_key_lock:
+        _api_key = key
+
+
+def get_api_key() -> Optional[str]:
+    with _api_key_lock:
+        return _api_key
+
+
+def _load_api_key_from_env_or_config(config: Optional[Dict] = None) -> Optional[str]:
+    """Resolve API key: env var takes precedence, then config.yaml."""
+    key = os.environ.get("API_KEY")
+    if key:
+        return key
+    if config:
+        return config.get("api", {}).get("api_key")
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -195,16 +241,98 @@ class DLQClearResponse(BaseModel):
 # App factory
 # ---------------------------------------------------------------------------
 
-def create_app() -> FastAPI:
-    """Create and configure the FastAPI application."""
+def create_app(config: Optional[Dict] = None) -> FastAPI:
+    """Create and configure the FastAPI application.
+
+    Args:
+        config: Optional dict loaded from config.yaml. Used for API key,
+                rate-limit config, title/version, etc.
+    """
+    cfg = config or {}
+    api_cfg = cfg.get("api", {})
+
+    # ------------------------------------------------------------------
+    # OpenAPI customization from config / package metadata
+    # ------------------------------------------------------------------
+    try:
+        from importlib.metadata import version as pkg_version
+        _version = pkg_version("information-bot")
+    except Exception:
+        _version = api_cfg.get("version", "1.0.0")
 
     app = FastAPI(
-        title="Information Bot API",
-        description="HTTP API for information-bot health, metrics, and management",
-        version="1.0.0",
+        title=api_cfg.get("title", "Information Bot API"),
+        description=api_cfg.get(
+            "description",
+            (
+                "HTTP management API for information-bot. "
+                "Provides health probes, Prometheus metrics, "
+                "collector management, and DLQ operations."
+            ),
+        ),
+        version=_version,
         docs_url="/docs",
         redoc_url=None,
     )
+
+    # ------------------------------------------------------------------
+    # Configure rate limiters from config
+    # ------------------------------------------------------------------
+    rl_cfg = api_cfg.get("rate_limit", {})
+    post_max = rl_cfg.get("post_max_calls", 10)
+    post_window = rl_cfg.get("post_window_seconds", 60.0)
+    delete_dlq_max = rl_cfg.get("delete_dlq_max_calls", 3)
+    delete_dlq_window = rl_cfg.get("delete_dlq_window_seconds", 60.0)
+
+    _post_limiter.configure(max_calls=post_max, window_seconds=post_window)
+    _delete_dlq_limiter.configure(max_calls=delete_dlq_max, window_seconds=delete_dlq_window)
+
+    # ------------------------------------------------------------------
+    # Configure API key from config / env
+    # ------------------------------------------------------------------
+    resolved_key = _load_api_key_from_env_or_config(cfg)
+    set_api_key(resolved_key)
+
+    # ------------------------------------------------------------------
+    # Middleware: API key authentication
+    # ------------------------------------------------------------------
+
+    _bypass_paths = {"/health", "/ready"}
+
+    @app.middleware("http")
+    async def api_key_auth(request: Request, call_next):
+        key = get_api_key()
+        if key and request.url.path not in _bypass_paths:
+            provided = request.headers.get("X-API-Key", "")
+            if provided != key:
+                return JSONResponse(
+                    content={"detail": "Unauthorized"},
+                    status_code=401,
+                )
+        return await call_next(request)
+
+    # ------------------------------------------------------------------
+    # Middleware: request/response logging with request ID + duration
+    # ------------------------------------------------------------------
+
+    @app.middleware("http")
+    async def request_logging(request: Request, call_next):
+        request_id = str(uuid.uuid4())
+        start = time.time()
+        response = await call_next(request)
+        duration_ms = (time.time() - start) * 1000
+        _logger.info(
+            "http_request",
+            extra={
+                "request_id": request_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status": response.status_code,
+                "duration_ms": round(duration_ms, 2),
+            },
+        )
+        response.headers["X-Request-ID"] = request_id
+        return response
 
     # ------------------------------------------------------------------
     # Middleware: rate-limit POST endpoints
@@ -215,6 +343,22 @@ def create_app() -> FastAPI:
         if request.method == "POST":
             client_ip = request.client.host if request.client else "unknown"
             if not _post_limiter.is_allowed(client_ip):
+                return Response(
+                    content='{"detail":"Rate limit exceeded"}',
+                    status_code=429,
+                    media_type="application/json",
+                )
+        return await call_next(request)
+
+    # ------------------------------------------------------------------
+    # Middleware: stricter rate limit on DELETE /dlq
+    # ------------------------------------------------------------------
+
+    @app.middleware("http")
+    async def rate_limit_delete_dlq(request: Request, call_next):
+        if request.method == "DELETE" and request.url.path == "/dlq":
+            client_ip = request.client.host if request.client else "unknown"
+            if not _delete_dlq_limiter.is_allowed(client_ip):
                 return Response(
                     content='{"detail":"Rate limit exceeded"}',
                     status_code=429,
@@ -285,6 +429,16 @@ def create_app() -> FastAPI:
             content=collector.export_prometheus(),
             media_type="text/plain; version=0.0.4",
         )
+
+    # ------------------------------------------------------------------
+    # GET /metrics/json  — structured JSON metrics
+    # ------------------------------------------------------------------
+
+    @app.get("/metrics/json", tags=["observability"])
+    async def metrics_json():
+        """Return all metrics as structured JSON (counters, gauges, histograms)."""
+        collector = get_metrics_collector()
+        return JSONResponse(content=collector.get_all_metrics())
 
     # ------------------------------------------------------------------
     # GET /status  — scheduler + collector status
@@ -474,10 +628,11 @@ def create_app() -> FastAPI:
 
 class APIServer:
     """
-    Non-blocking HTTP API server.
+    Non-blocking HTTP API server with graceful shutdown.
 
     Runs the FastAPI app in a daemon thread using uvicorn so it doesn't
-    block the main scheduler loop.
+    block the main scheduler loop.  On ``stop()``, uvicorn drains
+    in-flight requests before exiting.
 
     Example::
 
@@ -487,23 +642,30 @@ class APIServer:
         server.stop()
     """
 
-    def __init__(self, host: str = "0.0.0.0", port: int = 8080):
+    def __init__(
+        self,
+        host: str = "0.0.0.0",
+        port: int = 8080,
+        config: Optional[Dict] = None,
+    ):
         self.host = host
         self.port = port
-        self._app = create_app()
+        self._app = create_app(config=config)
         self._thread: Optional[threading.Thread] = None
         self._server: Optional[uvicorn.Server] = None
 
     def start(self) -> None:
         """Start the API server in a background daemon thread."""
-        config = uvicorn.Config(
+        uv_config = uvicorn.Config(
             app=self._app,
             host=self.host,
             port=self.port,
             log_level="warning",
             access_log=False,
         )
-        self._server = uvicorn.Server(config)
+        self._server = uvicorn.Server(uv_config)
+        # Disable uvicorn's own signal handlers — we manage signals ourselves.
+        self._server.install_signal_handlers = lambda: None
         self._thread = threading.Thread(
             target=self._server.run,
             daemon=True,
@@ -511,12 +673,26 @@ class APIServer:
         )
         self._thread.start()
 
-    def stop(self) -> None:
-        """Signal the server to shut down."""
+    def wait_ready(self, timeout: float = 5.0) -> bool:
+        """Block until the server is accepting connections or timeout expires."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self._server and self._server.started:
+                return True
+            time.sleep(0.05)
+        return False
+
+    def stop(self, drain_timeout: float = 5.0) -> None:
+        """Signal the server to drain in-flight requests and shut down.
+
+        Args:
+            drain_timeout: Seconds to wait for in-flight requests to finish
+                           before forcibly joining the thread.
+        """
         if self._server:
             self._server.should_exit = True
         if self._thread:
-            self._thread.join(timeout=5)
+            self._thread.join(timeout=drain_timeout)
 
     def is_running(self) -> bool:
         """Return True if the server thread is alive."""
