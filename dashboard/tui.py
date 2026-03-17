@@ -36,6 +36,24 @@ from dashboard.state import (
     MetricSnapshot,
 )
 
+# Sparkline bar characters (ascending density)
+_SPARK_CHARS = " ▁▂▃▄▅▆▇█"
+
+
+def _sparkline(values: List[float], width: int = 20) -> str:
+    """Render a list of floats as a unicode sparkline string."""
+    if not values:
+        return " " * width
+    tail = values[-width:]
+    max_v = max(tail) or 1.0
+    chars = []
+    for v in tail:
+        idx = int((v / max_v) * (len(_SPARK_CHARS) - 1))
+        chars.append(_SPARK_CHARS[max(0, min(idx, len(_SPARK_CHARS) - 1))])
+    # Pad left if shorter than width
+    result = "".join(chars)
+    return result.rjust(width)
+
 _STATUS_COLORS: Dict[str, str] = {
     "idle": "dim",
     "running": "green",
@@ -146,8 +164,11 @@ def render_jobs_panel(jobs: List[CollectorJobState]) -> Panel:
     return Panel(table, title="[bold]Collector Jobs[/bold]", border_style="blue")
 
 
-def render_metrics_panel(metrics: Optional[MetricSnapshot]) -> Panel:
-    """Render real-time metrics panel."""
+def render_metrics_panel(
+    metrics: Optional[MetricSnapshot],
+    history: Optional[List[MetricSnapshot]] = None,
+) -> Panel:
+    """Render real-time metrics panel with sparkline trend charts."""
     if metrics is None:
         return Panel(
             Text("Waiting for metrics…", style="dim"),
@@ -156,16 +177,27 @@ def render_metrics_panel(metrics: Optional[MetricSnapshot]) -> Panel:
         )
 
     grid = Table.grid(expand=True, padding=(0, 2))
-    grid.add_column(justify="left", min_width=20)
-    grid.add_column(justify="left", min_width=20)
+    grid.add_column(justify="left", min_width=18)
+    grid.add_column(justify="left", min_width=16)
+    grid.add_column(justify="left", min_width=22)
+
+    throughput_spark = ""
+    error_spark = ""
+    if history:
+        throughput_vals = [m.throughput_per_min for m in history]
+        error_vals = [m.error_rate for m in history]
+        throughput_spark = _sparkline(throughput_vals, width=18)
+        error_spark = _sparkline(error_vals, width=18)
 
     grid.add_row(
         Text("Uptime", style="dim"),
         Text(_format_uptime(metrics.uptime_seconds), style="bright_white"),
+        Text(""),
     )
     grid.add_row(
         Text("Items Collected", style="dim"),
         Text(str(metrics.total_items_collected), style="cyan bold"),
+        Text(""),
     )
     grid.add_row(
         Text("Total Errors", style="dim"),
@@ -173,6 +205,7 @@ def render_metrics_panel(metrics: Optional[MetricSnapshot]) -> Panel:
             str(metrics.total_errors),
             style="red bold" if metrics.total_errors > 0 else "dim",
         ),
+        Text(""),
     )
     grid.add_row(
         Text("Error Rate", style="dim"),
@@ -180,14 +213,17 @@ def render_metrics_panel(metrics: Optional[MetricSnapshot]) -> Panel:
             f"{metrics.error_rate:.1f}%",
             style="red" if metrics.error_rate > 10 else "green",
         ),
+        Text(error_spark, style="red" if metrics.error_rate > 10 else "green"),
     )
     grid.add_row(
         Text("Throughput", style="dim"),
-        Text(f"{metrics.throughput_per_min:.1f} items/min", style="bright_green"),
+        Text(f"{metrics.throughput_per_min:.1f}/min", style="bright_green"),
+        Text(throughput_spark, style="bright_green"),
     )
     grid.add_row(
         Text("Active Collectors", style="dim"),
         Text(str(metrics.active_collectors), style="yellow"),
+        Text(""),
     )
 
     return Panel(grid, title="[bold]Real-time Metrics[/bold]", border_style="magenta")
@@ -295,8 +331,12 @@ def render_dlq_panel(dlq: Optional[DLQSnapshot]) -> Panel:
     return Panel(content, title="[bold]Dead Letter Queue[/bold]", border_style="red")
 
 
-def render_log_panel(entries: List[LogEntry]) -> Panel:
-    """Render recent log tail panel."""
+def render_log_panel(
+    entries: List[LogEntry],
+    log_filter: str = "",
+    filter_mode: bool = False,
+) -> Panel:
+    """Render recent log tail panel with optional search/filter."""
     table = Table(
         box=None,
         expand=True,
@@ -307,22 +347,53 @@ def render_log_panel(entries: List[LogEntry]) -> Panel:
     table.add_column("Level", min_width=8)
     table.add_column("Message", ratio=1)
 
-    if not entries:
-        table.add_row("", "", Text("No log entries yet…", style="dim"))
+    filtered = entries
+    if log_filter:
+        lf = log_filter.lower()
+        filtered = [
+            e for e in entries
+            if lf in e.message.lower() or lf in e.level.lower() or lf in e.logger.lower()
+        ]
+
+    if not filtered:
+        msg = f"No entries matching '{log_filter}'" if log_filter else "No log entries yet…"
+        table.add_row("", "", Text(msg, style="dim"))
     else:
-        for entry in entries[-15:]:
+        for entry in filtered[-15:]:
             level_color = _LEVEL_COLORS.get(entry.level, "white")
+            msg_text = entry.message[:120]
+            if log_filter:
+                msg_text = msg_text
             table.add_row(
                 Text(entry.timestamp, style="dim"),
                 Text(entry.level[:7], style=level_color),
-                Text(entry.message[:120], style="dim"),
+                Text(msg_text, style="dim"),
             )
 
-    return Panel(table, title="[bold]Log Tail[/bold]", border_style="bright_black")
+    if filter_mode:
+        title = f"[bold]Log Tail[/bold]  [yellow]/ {log_filter}▌[/yellow]"
+    elif log_filter:
+        title = f"[bold]Log Tail[/bold]  [dim cyan]filter: {log_filter}[/dim cyan]  [dim](ESC clear)[/dim]"
+    else:
+        title = "[bold]Log Tail[/bold]"
+
+    return Panel(table, title=title, border_style="bright_black")
 
 
-def render_controls_footer(selected_collector: Optional[str] = None) -> Panel:
+def render_controls_footer(
+    selected_collector: Optional[str] = None,
+    filter_mode: bool = False,
+) -> Panel:
     """Render the keyboard controls footer."""
+    if filter_mode:
+        text = Text.from_markup(
+            "[bold yellow]Filter mode[/bold yellow]  "
+            "Type to filter logs  "
+            "[bold]ESC[/bold]:clear  "
+            "[bold]Enter[/bold]:confirm"
+        )
+        return Panel(Align.center(text), style="dim", border_style="yellow")
+
     controls = [
         ("[bold cyan]s[/bold cyan]", "Start"),
         ("[bold yellow]p[/bold yellow]", "Pause"),
@@ -330,6 +401,7 @@ def render_controls_footer(selected_collector: Optional[str] = None) -> Panel:
         ("[bold green]r[/bold green]", "Run Now"),
         ("[bold magenta]d[/bold magenta]", "DLQ Retry"),
         ("[bold white]c[/bold white]", "Clear DLQ"),
+        ("[bold blue]/[/bold blue]", "Filter Logs"),
         ("[bold dim]q[/bold dim]", "Quit"),
     ]
     parts = [f"{key}:{label}" for key, label in controls]
@@ -396,10 +468,12 @@ class Dashboard:
 
     REFRESH_RATE = 2.0
 
-    def __init__(self, dlq=None, refresh_interval: float = REFRESH_RATE):
+    def __init__(self, dlq=None, refresh_interval: float = REFRESH_RATE, state_file=None):
+        from pathlib import Path
         self._state = DashboardState(
             refresh_interval=refresh_interval,
             dlq=dlq,
+            state_file=Path(state_file) if state_file else None,
         )
         self._console = Console()
         self._paused = False
@@ -408,6 +482,8 @@ class Dashboard:
         self._thread: Optional[threading.Thread] = None
         self._status_message: Optional[str] = None
         self._status_message_time: float = 0.0
+        self._filter_mode: bool = False
+        self._log_filter: str = ""
 
     @property
     def state(self) -> DashboardState:
@@ -430,15 +506,22 @@ class Dashboard:
 
         jobs = self._state.get_collector_jobs()
         metrics = self._state.get_metrics()
+        history = self._state.get_metrics_history()
         dlq_state = self._state.get_dlq_state()
         health = self._state.get_health()
-        logs = self._state.get_log_tail(15)
+        logs = self._state.get_log_tail(100)
 
         layout["jobs"].update(render_jobs_panel(jobs))
-        layout["metrics"].update(render_metrics_panel(metrics))
+        layout["metrics"].update(render_metrics_panel(metrics, history=history))
         layout["health"].update(render_health_panel(health))
         layout["dlq"].update(render_dlq_panel(dlq_state))
-        layout["logs"].update(render_log_panel(logs))
+        layout["logs"].update(
+            render_log_panel(
+                logs,
+                log_filter=self._log_filter,
+                filter_mode=self._filter_mode,
+            )
+        )
 
         selected = self._get_selected_collector()
         footer_text = self._status_message if (
@@ -446,7 +529,7 @@ class Dashboard:
             and time.time() - self._status_message_time < 3.0
         ) else None
 
-        if footer_text:
+        if footer_text and not self._filter_mode:
             layout["footer"].update(
                 Panel(
                     Align.center(Text(footer_text, style="bright_yellow")),
@@ -454,7 +537,9 @@ class Dashboard:
                 )
             )
         else:
-            layout["footer"].update(render_controls_footer(selected))
+            layout["footer"].update(
+                render_controls_footer(selected, filter_mode=self._filter_mode)
+            )
 
         return layout
 
@@ -463,7 +548,10 @@ class Dashboard:
         self._state.start()
         try:
             self._interactive_loop()
+        except KeyboardInterrupt:
+            pass
         finally:
+            self._stop_event.set()
             self._state.stop()
 
     def _interactive_loop(self) -> None:
@@ -506,6 +594,18 @@ class Dashboard:
                 r, _, _ = select.select([sys.stdin], [], [], 0.5)
                 if r:
                     ch = sys.stdin.read(1)
+                    # In filter mode: ESC or Enter exits, printable chars build filter
+                    if self._filter_mode:
+                        if ch in ("\x1b", "\r", "\n"):
+                            self._filter_mode = False
+                            if ch == "\x1b":
+                                self._log_filter = ""
+                        elif ch in ("\x7f", "\x08"):  # backspace
+                            self._log_filter = self._log_filter[:-1]
+                        elif ch.isprintable():
+                            self._log_filter += ch
+                        live.update(self._render())
+                        continue
                     if ch == "q":
                         break
                     self._handle_key(ch)
@@ -585,6 +685,10 @@ class Dashboard:
             self._state.force_refresh()
             self._set_status("Refreshed")
 
+        elif ch == "/":
+            self._filter_mode = True
+            self._log_filter = ""
+
     def start(self) -> None:
         """Start the dashboard in a background thread (non-blocking)."""
         self._stop_event.clear()
@@ -609,8 +713,8 @@ class Dashboard:
                 self._stop_event.wait(self.REFRESH_RATE)
 
     def stop(self) -> None:
-        """Stop a background dashboard thread."""
+        """Stop the dashboard and all threads cleanly."""
         self._stop_event.set()
         self._state.stop()
-        if self._thread:
+        if self._thread and self._thread.is_alive():
             self._thread.join(timeout=5.0)

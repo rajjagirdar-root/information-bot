@@ -1,482 +1,390 @@
-#!/usr/bin/env python3
 """
-Tests for deduplication module.
-
-Tests deduplication scenarios including:
-- Duplicate detection
-- Different hash strategies (full content, selected fields)
-- Multiple storage backends (in-memory, file)
-- TTL expiration
-- LRU eviction
-- Batch filtering
-- Hash collisions
+Tests for collectors/deduplication.py
 """
-
 import json
-import sys
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from unittest.mock import patch, mock_open, MagicMock
+
+import pytest
 
 from collectors.deduplication import (
     Deduplicator,
-    InMemoryStore,
+    DeduplicationError,
+    DeduplicationStore,
     FileStore,
-    DeduplicationError
+    InMemoryStore,
 )
 
 
-@dataclass
-class TestItem:
-    """Test dataclass for deduplication."""
-    id: int
-    title: str
-    content: str
+# ---------------------------------------------------------------------------
+# InMemoryStore tests
+# ---------------------------------------------------------------------------
 
-
-def test_basic_duplicate_detection():
-    """Test basic duplicate detection."""
-    print("\n=== Test: Basic Duplicate Detection ===")
-    
-    store = InMemoryStore()
-    dedup = Deduplicator(store=store)
-    
-    item1 = {"id": 1, "title": "Test", "content": "Hello"}
-    item2 = {"id": 1, "title": "Test", "content": "Hello"}  # Duplicate
-    item3 = {"id": 2, "title": "Other", "content": "World"}  # Different
-    
-    # First item is new
-    if dedup.is_duplicate(item1):
-        print("✗ First item should not be duplicate")
-        return False
-    print("✓ First item is new")
-    
-    # Mark as seen
-    dedup.mark_seen(item1)
-    
-    # Same item is now duplicate
-    if not dedup.is_duplicate(item2):
-        print("✗ Second item should be duplicate")
-        return False
-    print("✓ Second item is duplicate")
-    
-    # Different item is new
-    if dedup.is_duplicate(item3):
-        print("✗ Third item should not be duplicate")
-        return False
-    print("✓ Third item is new")
-    
-    return True
-
-
-def test_field_based_hashing():
-    """Test deduplication based on specific fields."""
-    print("\n=== Test: Field-Based Hashing ===")
-    
-    # Only hash 'title' and 'link' fields
-    store = InMemoryStore()
-    dedup = Deduplicator(store=store, hash_fields=["title", "link"])
-    
-    item1 = {"title": "Test", "link": "http://example.com", "timestamp": "2024-01-01"}
-    item2 = {"title": "Test", "link": "http://example.com", "timestamp": "2024-01-02"}  # Different timestamp, same title+link
-    item3 = {"title": "Other", "link": "http://example.com", "timestamp": "2024-01-01"}  # Different title
-    
-    dedup.mark_seen(item1)
-    
-    # item2 should be duplicate (same title+link, different timestamp)
-    if not dedup.is_duplicate(item2):
-        print("✗ Item2 should be duplicate (same title+link)")
-        return False
-    print("✓ Item2 is duplicate (same title+link)")
-    
-    # item3 should be new (different title)
-    if dedup.is_duplicate(item3):
-        print("✗ Item3 should be new (different title)")
-        return False
-    print("✓ Item3 is new (different title)")
-    
-    return True
-
-
-def test_batch_filtering():
-    """Test filtering duplicates from a batch of items."""
-    print("\n=== Test: Batch Filtering ===")
-    
-    store = InMemoryStore()
-    dedup = Deduplicator(store=store)
-    
-    items = [
-        {"id": 1, "title": "A"},
-        {"id": 2, "title": "B"},
-        {"id": 1, "title": "A"},  # Duplicate within batch
-        {"id": 3, "title": "C"},
-        {"id": 2, "title": "B"},  # Duplicate within batch
-    ]
-    
-    unique_items = dedup.filter_duplicates(items, mark_as_seen=True)
-    
-    if len(unique_items) != 3:
-        print(f"✗ Expected 3 unique items, got {len(unique_items)}")
-        return False
-    print(f"✓ Filtered to {len(unique_items)} unique items")
-    
-    # Verify correct items
-    ids = [item["id"] for item in unique_items]
-    if sorted(ids) != [1, 2, 3]:
-        print(f"✗ Wrong unique items: {ids}")
-        return False
-    print(f"✓ Correct unique items: {ids}")
-    
-    # Try same batch again - all should be duplicates
-    unique_items_2 = dedup.filter_duplicates(items, mark_as_seen=False)
-    
-    if len(unique_items_2) != 0:
-        print(f"✗ Expected 0 unique items on second pass, got {len(unique_items_2)}")
-        return False
-    print("✓ All items are duplicates on second pass")
-    
-    return True
-
-
-def test_lru_eviction():
-    """Test LRU eviction when max_size is exceeded."""
-    print("\n=== Test: LRU Eviction ===")
-    
-    # Store with max size of 3
-    store = InMemoryStore(max_size=3)
-    dedup = Deduplicator(store=store)
-    
-    items = [
-        {"id": 1, "title": "A"},
-        {"id": 2, "title": "B"},
-        {"id": 3, "title": "C"},
-        {"id": 4, "title": "D"},  # Should evict item 1
-        {"id": 5, "title": "E"},  # Should evict item 2
-    ]
-    
-    # Mark all as seen
-    for item in items:
-        dedup.mark_seen(item)
-    
-    # Store should have 3 items (newest 3)
-    if store.size() != 3:
-        print(f"✗ Expected store size 3, got {store.size()}")
-        return False
-    print(f"✓ Store size: {store.size()}")
-    
-    # Items 1 and 2 should have been evicted
-    if dedup.is_duplicate(items[0]):
-        print("✗ Item 1 should have been evicted")
-        return False
-    print("✓ Item 1 was evicted")
-    
-    if dedup.is_duplicate(items[1]):
-        print("✗ Item 2 should have been evicted")
-        return False
-    print("✓ Item 2 was evicted")
-    
-    # Items 3, 4, 5 should still be there
-    if not dedup.is_duplicate(items[2]):
-        print("✗ Item 3 should still be in store")
-        return False
-    print("✓ Item 3 still in store")
-    
-    return True
-
-
-def test_ttl_expiration():
-    """Test TTL-based expiration."""
-    print("\n=== Test: TTL Expiration ===")
-    
-    store = InMemoryStore()
-    dedup = Deduplicator(store=store, ttl_seconds=1)  # 1 second TTL
-    
-    item = {"id": 1, "title": "Test"}
-    
-    # Mark as seen
-    dedup.mark_seen(item)
-    
-    # Should be duplicate immediately
-    if not dedup.is_duplicate(item):
-        print("✗ Item should be duplicate immediately")
-        return False
-    print("✓ Item is duplicate immediately")
-    
-    # Wait for TTL to expire
-    print("  Waiting 1.5 seconds for TTL to expire...")
-    time.sleep(1.5)
-    
-    # Cleanup expired
-    removed = dedup.cleanup_expired()
-    print(f"  Cleaned up {removed} expired hashes")
-    
-    # Should not be duplicate anymore
-    if dedup.is_duplicate(item):
-        print("✗ Item should have expired")
-        return False
-    print("✓ Item expired after TTL")
-    
-    return True
-
-
-def test_file_store_persistence():
-    """Test file-based store persistence."""
-    print("\n=== Test: File Store Persistence ===")
-    
-    with tempfile.TemporaryDirectory() as tmpdir:
-        file_path = Path(tmpdir) / "hashes.json"
-        
-        # Create store and add items
-        store1 = FileStore(file_path)
-        dedup1 = Deduplicator(store=store1)
-        
-        items = [
-            {"id": 1, "title": "A"},
-            {"id": 2, "title": "B"},
-            {"id": 3, "title": "C"},
-        ]
-        
-        for item in items:
-            dedup1.mark_seen(item)
-        
-        # Save to file
-        store1.save()
-        print(f"✓ Saved {store1.size()} hashes to file")
-        
-        # Create new store and load from file
-        store2 = FileStore(file_path, auto_load=True)
-        dedup2 = Deduplicator(store=store2)
-        
-        if store2.size() != 3:
-            print(f"✗ Expected 3 hashes after reload, got {store2.size()}")
-            return False
-        print(f"✓ Loaded {store2.size()} hashes from file")
-        
-        # All items should be duplicates
-        for item in items:
-            if not dedup2.is_duplicate(item):
-                print(f"✗ Item {item} should be duplicate after reload")
-                return False
-        print("✓ All items are duplicates after reload")
-    
-    return True
-
-
-def test_different_hash_algorithms():
-    """Test different hash algorithms."""
-    print("\n=== Test: Different Hash Algorithms ===")
-    
-    item = {"id": 1, "title": "Test"}
-    
-    for algo in ["md5", "sha1", "sha256"]:
+class TestInMemoryStore:
+    def test_empty_store_does_not_contain(self):
         store = InMemoryStore()
-        dedup = Deduplicator(store=store, hash_algorithm=algo)
-        
-        hash1 = dedup.compute_hash(item)
-        hash2 = dedup.compute_hash(item)
-        
-        if hash1 != hash2:
-            print(f"✗ {algo}: Hashes should be consistent")
-            return False
-        
-        print(f"✓ {algo}: {hash1[:16]}... (consistent)")
-    
-    # Verify different algorithms produce different hashes
-    dedup_md5 = Deduplicator(hash_algorithm="md5")
-    dedup_sha256 = Deduplicator(hash_algorithm="sha256")
-    
-    hash_md5 = dedup_md5.compute_hash(item)
-    hash_sha256 = dedup_sha256.compute_hash(item)
-    
-    if hash_md5 == hash_sha256:
-        print("✗ Different algorithms should produce different hashes")
-        return False
-    print("✓ Different algorithms produce different hashes")
-    
-    return True
+        assert store.contains("abc") is False
+
+    def test_add_and_contains(self):
+        store = InMemoryStore()
+        store.add("abc")
+        assert store.contains("abc") is True
+
+    def test_size(self):
+        store = InMemoryStore()
+        assert store.size() == 0
+        store.add("h1")
+        store.add("h2")
+        assert store.size() == 2
+
+    def test_remove_existing(self):
+        store = InMemoryStore()
+        store.add("h1")
+        store.remove("h1")
+        assert store.contains("h1") is False
+        assert store.size() == 0
+
+    def test_remove_non_existing_is_silent(self):
+        store = InMemoryStore()
+        store.remove("nope")  # Should not raise
+
+    def test_clear(self):
+        store = InMemoryStore()
+        store.add("h1")
+        store.add("h2")
+        store.clear()
+        assert store.size() == 0
+
+    def test_lru_eviction_when_max_size_exceeded(self):
+        store = InMemoryStore(max_size=2)
+        store.add("a", timestamp=1.0)
+        store.add("b", timestamp=2.0)
+        store.add("c", timestamp=3.0)
+        # "a" should have been evicted (oldest)
+        assert store.size() == 2
+        assert not store.contains("a")
+        assert store.contains("b")
+        assert store.contains("c")
+
+    def test_re_adding_existing_hash_moves_to_end(self):
+        store = InMemoryStore(max_size=2)
+        store.add("a", timestamp=1.0)
+        store.add("b", timestamp=2.0)
+        # Re-add "a" — it moves to end, so adding "c" evicts "b"
+        store.add("a", timestamp=3.0)
+        store.add("c", timestamp=4.0)
+        assert store.contains("a")
+        assert store.contains("c")
+        assert not store.contains("b")
+
+    def test_cleanup_expired_none_ttl_returns_zero(self):
+        store = InMemoryStore()
+        store.add("h1", timestamp=1.0)
+        result = store.cleanup_expired(ttl_seconds=None)
+        assert result == 0
+        assert store.size() == 1
+
+    def test_cleanup_expired_removes_old_hashes(self):
+        store = InMemoryStore()
+        old_ts = time.time() - 1000
+        store.add("old", timestamp=old_ts)
+        store.add("new", timestamp=time.time())
+        removed = store.cleanup_expired(ttl_seconds=100)
+        assert removed == 1
+        assert not store.contains("old")
+        assert store.contains("new")
+
+    def test_cleanup_expired_nothing_to_remove(self):
+        store = InMemoryStore()
+        store.add("h1", timestamp=time.time())
+        removed = store.cleanup_expired(ttl_seconds=1000)
+        assert removed == 0
+
+    def test_add_with_explicit_timestamp(self):
+        store = InMemoryStore()
+        ts = 12345.0
+        store.add("h1", timestamp=ts)
+        assert store.hashes["h1"] == ts
+
+    def test_add_without_timestamp_uses_current_time(self):
+        store = InMemoryStore()
+        before = time.time()
+        store.add("h1")
+        after = time.time()
+        ts = store.hashes["h1"]
+        assert before <= ts <= after
+
+    def test_no_eviction_when_max_size_none(self):
+        store = InMemoryStore(max_size=None)
+        for i in range(1000):
+            store.add(str(i))
+        assert store.size() == 1000
 
 
-def test_dataclass_deduplication():
-    """Test deduplication with dataclass instances."""
-    print("\n=== Test: Dataclass Deduplication ===")
-    
-    store = InMemoryStore()
-    dedup = Deduplicator(store=store)
-    
-    item1 = TestItem(id=1, title="Test", content="Hello")
-    item2 = TestItem(id=1, title="Test", content="Hello")  # Duplicate
-    item3 = TestItem(id=2, title="Other", content="World")  # Different
-    
-    dedup.mark_seen(item1)
-    
-    if not dedup.is_duplicate(item2):
-        print("✗ Item2 should be duplicate")
-        return False
-    print("✓ Item2 is duplicate")
-    
-    if dedup.is_duplicate(item3):
-        print("✗ Item3 should be new")
-        return False
-    print("✓ Item3 is new")
-    
-    return True
+# ---------------------------------------------------------------------------
+# FileStore tests
+# ---------------------------------------------------------------------------
+
+class TestFileStore:
+    def test_init_without_existing_file(self, tmp_path):
+        fp = tmp_path / "dedup.json"
+        store = FileStore(fp, auto_load=False)
+        assert store.size() == 0
+
+    def test_init_auto_load_false_does_not_load(self, tmp_path):
+        fp = tmp_path / "dedup.json"
+        fp.write_text(json.dumps({"abc": 1.0}))
+        store = FileStore(fp, auto_load=False)
+        assert store.size() == 0
+
+    def test_init_auto_load_true_loads_existing(self, tmp_path):
+        fp = tmp_path / "dedup.json"
+        fp.write_text(json.dumps({"abc": 1.0, "def": 2.0}))
+        store = FileStore(fp, auto_load=True)
+        assert store.size() == 2
+        assert store.contains("abc")
+
+    def test_init_auto_load_true_nonexistent_file(self, tmp_path):
+        fp = tmp_path / "no_file.json"
+        store = FileStore(fp, auto_load=True)
+        assert store.size() == 0
+
+    def test_add_and_contains(self, tmp_path):
+        fp = tmp_path / "dedup.json"
+        store = FileStore(fp, auto_load=False)
+        store.add("h1")
+        assert store.contains("h1")
+
+    def test_remove(self, tmp_path):
+        fp = tmp_path / "dedup.json"
+        store = FileStore(fp, auto_load=False)
+        store.add("h1")
+        store.remove("h1")
+        assert not store.contains("h1")
+
+    def test_remove_nonexistent_is_silent(self, tmp_path):
+        fp = tmp_path / "dedup.json"
+        store = FileStore(fp, auto_load=False)
+        store.remove("nope")  # Should not raise
+
+    def test_clear(self, tmp_path):
+        fp = tmp_path / "dedup.json"
+        store = FileStore(fp, auto_load=False)
+        store.add("h1")
+        store.clear()
+        assert store.size() == 0
+
+    def test_size(self, tmp_path):
+        fp = tmp_path / "dedup.json"
+        store = FileStore(fp, auto_load=False)
+        assert store.size() == 0
+        store.add("h1")
+        store.add("h2")
+        assert store.size() == 2
+
+    def test_save_and_reload(self, tmp_path):
+        fp = tmp_path / "dedup.json"
+        store = FileStore(fp, auto_load=False)
+        store.add("h1", timestamp=123.0)
+        store.save()
+        assert fp.exists()
+        # Load into a new store
+        store2 = FileStore(fp, auto_load=True)
+        assert store2.contains("h1")
+
+    def test_save_raises_on_io_error(self, tmp_path):
+        fp = tmp_path / "dedup.json"
+        store = FileStore(fp, auto_load=False)
+        store.add("h1")
+        with patch("builtins.open", side_effect=IOError("disk full")):
+            with pytest.raises(DeduplicationError, match="Failed to save"):
+                store.save()
+
+    def test_load_raises_on_corrupt_file(self, tmp_path):
+        fp = tmp_path / "dedup.json"
+        fp.write_text("not valid json{{{")
+        store = FileStore(fp, auto_load=False)
+        with pytest.raises(DeduplicationError, match="Failed to load"):
+            store.load()
+
+    def test_cleanup_expired_none_ttl_returns_zero(self, tmp_path):
+        fp = tmp_path / "dedup.json"
+        store = FileStore(fp, auto_load=False)
+        store.add("h1", timestamp=1.0)
+        result = store.cleanup_expired(ttl_seconds=None)
+        assert result == 0
+
+    def test_cleanup_expired_removes_old_hashes_and_saves(self, tmp_path):
+        fp = tmp_path / "dedup.json"
+        store = FileStore(fp, auto_load=False)
+        store.add("old", timestamp=time.time() - 1000)
+        store.add("new", timestamp=time.time())
+        removed = store.cleanup_expired(ttl_seconds=100)
+        assert removed == 1
+        assert not store.contains("old")
+        # File should be saved after cleanup
+        assert fp.exists()
+
+    def test_cleanup_expired_nothing_removed_does_not_save(self, tmp_path):
+        fp = tmp_path / "dedup.json"
+        store = FileStore(fp, auto_load=False)
+        store.add("h1", timestamp=time.time())
+        removed = store.cleanup_expired(ttl_seconds=1000)
+        assert removed == 0
+        assert not fp.exists()
+
+    def test_save_creates_parent_dirs(self, tmp_path):
+        fp = tmp_path / "subdir" / "nested" / "dedup.json"
+        store = FileStore(fp, auto_load=False)
+        store.add("h1")
+        store.save()
+        assert fp.exists()
 
 
-def test_empty_items():
-    """Test deduplication with edge cases."""
-    print("\n=== Test: Edge Cases - Empty Items ===")
-    
-    store = InMemoryStore()
-    dedup = Deduplicator(store=store)
-    
-    # Empty dict
-    empty = {}
-    dedup.mark_seen(empty)
-    
-    if not dedup.is_duplicate(empty):
-        print("✗ Empty dict should be duplicate after marking")
-        return False
-    print("✓ Empty dict deduplication works")
-    
-    # Empty list
-    empty_list = dedup.filter_duplicates([])
-    if len(empty_list) != 0:
-        print("✗ Empty list should return empty list")
-        return False
-    print("✓ Empty list handled correctly")
-    
-    return True
+# ---------------------------------------------------------------------------
+# Deduplicator tests
+# ---------------------------------------------------------------------------
 
+class TestDeduplicator:
+    def test_default_store_is_in_memory(self):
+        d = Deduplicator()
+        assert isinstance(d.store, InMemoryStore)
 
-def test_stats():
-    """Test deduplication statistics."""
-    print("\n=== Test: Statistics ===")
-    
-    store = InMemoryStore(max_size=100)
-    dedup = Deduplicator(
-        store=store,
-        hash_fields=["title", "link"],
-        hash_algorithm="sha256",
-        ttl_seconds=3600
-    )
-    
-    # Add some items
-    for i in range(5):
-        dedup.mark_seen({"title": f"Item {i}", "link": f"http://example.com/{i}"})
-    
-    stats = dedup.get_stats()
-    
-    if stats["store_size"] != 5:
-        print(f"✗ Expected store_size=5, got {stats['store_size']}")
-        return False
-    
-    if stats["hash_algorithm"] != "sha256":
-        print(f"✗ Wrong hash_algorithm: {stats['hash_algorithm']}")
-        return False
-    
-    if stats["hash_fields"] != ["title", "link"]:
-        print(f"✗ Wrong hash_fields: {stats['hash_fields']}")
-        return False
-    
-    if stats["ttl_seconds"] != 3600:
-        print(f"✗ Wrong ttl_seconds: {stats['ttl_seconds']}")
-        return False
-    
-    print(f"✓ Stats correct: {stats}")
-    return True
+    def test_invalid_hash_algorithm_raises(self):
+        with pytest.raises(DeduplicationError, match="Unsupported hash algorithm"):
+            Deduplicator(hash_algorithm="sha512")
 
+    def test_valid_algorithms(self):
+        for alg in ("md5", "sha1", "sha256"):
+            d = Deduplicator(hash_algorithm=alg)
+            assert d.hash_algorithm == alg
 
-def test_mark_as_seen_option():
-    """Test mark_as_seen parameter in filter_duplicates."""
-    print("\n=== Test: mark_as_seen Option ===")
-    
-    store = InMemoryStore()
-    dedup = Deduplicator(store=store)
-    
-    items = [
-        {"id": 1, "title": "A"},
-        {"id": 2, "title": "B"},
-    ]
-    
-    # Filter without marking as seen
-    unique1 = dedup.filter_duplicates(items, mark_as_seen=False)
-    if len(unique1) != 2:
-        print(f"✗ Expected 2 unique items, got {len(unique1)}")
-        return False
-    print("✓ Filtered 2 items without marking")
-    
-    # Store should be empty
-    if store.size() != 0:
-        print(f"✗ Store should be empty, has {store.size()} items")
-        return False
-    print("✓ Store is empty (mark_as_seen=False)")
-    
-    # Filter again - should still get same items
-    unique2 = dedup.filter_duplicates(items, mark_as_seen=True)
-    if len(unique2) != 2:
-        print(f"✗ Expected 2 unique items again, got {len(unique2)}")
-        return False
-    print("✓ Filtered 2 items with marking")
-    
-    # Store should now have items
-    if store.size() != 2:
-        print(f"✗ Store should have 2 items, has {store.size()}")
-        return False
-    print("✓ Store has 2 items (mark_as_seen=True)")
-    
-    # Filter again - should get 0 items
-    unique3 = dedup.filter_duplicates(items, mark_as_seen=True)
-    if len(unique3) != 0:
-        print(f"✗ Expected 0 unique items, got {len(unique3)}")
-        return False
-    print("✓ All items are duplicates on third pass")
-    
-    return True
+    def test_compute_hash_deterministic(self):
+        d = Deduplicator()
+        item = {"title": "hello", "link": "http://example.com"}
+        h1 = d.compute_hash(item)
+        h2 = d.compute_hash(item)
+        assert h1 == h2
 
+    def test_compute_hash_different_content_different_hash(self):
+        d = Deduplicator()
+        h1 = d.compute_hash({"title": "a"})
+        h2 = d.compute_hash({"title": "b"})
+        assert h1 != h2
 
-def run_all_tests():
-    """Run all deduplication tests."""
-    print("="*60)
-    print("DEDUPLICATION MODULE TESTS")
-    print("="*60)
-    
-    tests = [
-        ("Basic Duplicate Detection", test_basic_duplicate_detection),
-        ("Field-Based Hashing", test_field_based_hashing),
-        ("Batch Filtering", test_batch_filtering),
-        ("LRU Eviction", test_lru_eviction),
-        ("TTL Expiration", test_ttl_expiration),
-        ("File Store Persistence", test_file_store_persistence),
-        ("Different Hash Algorithms", test_different_hash_algorithms),
-        ("Dataclass Deduplication", test_dataclass_deduplication),
-        ("Empty Items", test_empty_items),
-        ("Statistics", test_stats),
-        ("mark_as_seen Option", test_mark_as_seen_option),
-    ]
-    
-    passed = 0
-    failed = 0
-    
-    for name, test_func in tests:
-        try:
-            if test_func():
-                passed += 1
-            else:
-                failed += 1
-        except Exception as e:
-            print(f"✗ Test '{name}' raised exception: {e}")
-            import traceback
-            traceback.print_exc()
-            failed += 1
-    
-    print("\n" + "="*60)
-    print(f"RESULTS: {passed} passed, {failed} failed")
-    print("="*60)
-    
-    return failed == 0
+    def test_compute_hash_with_hash_fields(self):
+        d = Deduplicator(hash_fields=["title"])
+        item1 = {"title": "hello", "extra": "data1"}
+        item2 = {"title": "hello", "extra": "data2"}
+        # Same title → same hash even though extra differs
+        assert d.compute_hash(item1) == d.compute_hash(item2)
 
+    def test_compute_hash_ignores_missing_hash_fields(self):
+        d = Deduplicator(hash_fields=["title", "missing_field"])
+        h = d.compute_hash({"title": "hello"})
+        assert isinstance(h, str)
+        assert len(h) > 0
 
-if __name__ == "__main__":
-    success = run_all_tests()
-    sys.exit(0 if success else 1)
+    def test_compute_hash_sha256(self):
+        d = Deduplicator(hash_algorithm="sha256")
+        h = d.compute_hash({"k": "v"})
+        assert len(h) == 64  # sha256 hex digest
+
+    def test_compute_hash_sha1(self):
+        d = Deduplicator(hash_algorithm="sha1")
+        h = d.compute_hash({"k": "v"})
+        assert len(h) == 40  # sha1 hex digest
+
+    def test_compute_hash_from_dataclass(self):
+        @dataclass
+        class Item:
+            title: str
+            rank: int
+
+        d = Deduplicator()
+        h = d.compute_hash(Item(title="test", rank=1))
+        assert isinstance(h, str)
+
+    def test_is_duplicate_false_for_new_item(self):
+        d = Deduplicator()
+        assert d.is_duplicate({"title": "new"}) is False
+
+    def test_is_duplicate_true_after_mark_seen(self):
+        d = Deduplicator()
+        item = {"title": "seen"}
+        d.mark_seen(item)
+        assert d.is_duplicate(item) is True
+
+    def test_mark_seen_returns_hash(self):
+        d = Deduplicator()
+        h = d.mark_seen({"title": "test"})
+        assert isinstance(h, str)
+        assert len(h) > 0
+
+    def test_filter_duplicates_empty_list(self):
+        d = Deduplicator()
+        assert d.filter_duplicates([]) == []
+
+    def test_filter_duplicates_no_duplicates(self):
+        d = Deduplicator()
+        items = [{"title": "a"}, {"title": "b"}, {"title": "c"}]
+        result = d.filter_duplicates(items)
+        assert len(result) == 3
+
+    def test_filter_duplicates_with_duplicates(self):
+        d = Deduplicator()
+        items = [{"title": "a"}, {"title": "b"}, {"title": "a"}]
+        result = d.filter_duplicates(items)
+        assert len(result) == 2
+
+    def test_filter_duplicates_mark_as_seen_true(self):
+        d = Deduplicator()
+        items = [{"title": "x"}]
+        d.filter_duplicates(items, mark_as_seen=True)
+        # Should now be a duplicate on second call
+        result = d.filter_duplicates(items, mark_as_seen=False)
+        assert len(result) == 0
+
+    def test_filter_duplicates_mark_as_seen_false_does_not_store(self):
+        d = Deduplicator()
+        items = [{"title": "x"}]
+        d.filter_duplicates(items, mark_as_seen=False)
+        # Should NOT be stored, so second call still returns item
+        result = d.filter_duplicates(items, mark_as_seen=False)
+        assert len(result) == 1
+
+    def test_filter_duplicates_all_duplicates_returns_empty(self):
+        d = Deduplicator()
+        items = [{"title": "a"}, {"title": "b"}]
+        d.filter_duplicates(items)  # mark them all
+        result = d.filter_duplicates(items)
+        assert result == []
+
+    def test_cleanup_expired_no_ttl_returns_zero(self):
+        d = Deduplicator(ttl_seconds=None)
+        assert d.cleanup_expired() == 0
+
+    def test_cleanup_expired_with_ttl(self):
+        store = InMemoryStore()
+        store.add("old", timestamp=time.time() - 1000)
+        d = Deduplicator(store=store, ttl_seconds=100)
+        removed = d.cleanup_expired()
+        assert removed == 1
+
+    def test_get_stats(self):
+        d = Deduplicator(hash_algorithm="sha1", hash_fields=["title"], ttl_seconds=300)
+        d.mark_seen({"title": "a"})
+        stats = d.get_stats()
+        assert stats["store_size"] == 1
+        assert stats["hash_algorithm"] == "sha1"
+        assert stats["hash_fields"] == ["title"]
+        assert stats["ttl_seconds"] == 300
+        assert stats["store_type"] == "InMemoryStore"
+
+    def test_get_stats_with_file_store(self, tmp_path):
+        store = FileStore(tmp_path / "dedup.json", auto_load=False)
+        d = Deduplicator(store=store)
+        stats = d.get_stats()
+        assert stats["store_type"] == "FileStore"

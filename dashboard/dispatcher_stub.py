@@ -1,9 +1,14 @@
 """
 Dispatcher stub for dashboard integration.
 
-This module provides a stub implementation of the dispatcher interface
-used by the dashboard. It will be replaced by the real dispatcher once
-collectors/dispatcher.py is merged.
+Auto-detects the real dispatcher (collectors/dispatcher.py) if available and
+uses it; otherwise falls back to the built-in stub so the dashboard works
+before the dispatcher PR is merged.
+
+Public API (unchanged):
+    get_dispatcher() -> dispatcher instance
+    JobStatus        -> Enum of job states
+    CollectorJob     -> dataclass for job info
 """
 
 import threading
@@ -177,15 +182,49 @@ class DispatcherStub:
         }
 
 
-_dispatcher_instance: Optional[DispatcherStub] = None
+# ---------------------------------------------------------------------------
+# Dispatcher resolution: prefer real dispatcher, fall back to stub
+# ---------------------------------------------------------------------------
+
+def _try_load_real_dispatcher():
+    """
+    Attempt to import the real dispatcher from collectors/dispatcher.py.
+
+    Returns the real dispatcher instance if available and compatible,
+    otherwise returns None so the caller can fall back to DispatcherStub.
+    """
+    try:
+        from collectors.dispatcher import get_dispatcher as _real_get  # type: ignore[import]
+        instance = _real_get()
+        if callable(getattr(instance, "get_jobs", None)):
+            return instance
+    except (ImportError, Exception):
+        pass
+    return None
+
+
+_dispatcher_instance = None
 _dispatcher_lock = threading.Lock()
 
 
-def get_dispatcher() -> DispatcherStub:
-    """Get the global dispatcher instance (singleton)."""
+def get_dispatcher():
+    """
+    Get the global dispatcher instance (singleton).
+
+    Auto-detects the real dispatcher (collectors/dispatcher.py) and uses it
+    when available; falls back to DispatcherStub transparently.
+    """
     global _dispatcher_instance
     if _dispatcher_instance is None:
         with _dispatcher_lock:
             if _dispatcher_instance is None:
-                _dispatcher_instance = DispatcherStub()
+                real = _try_load_real_dispatcher()
+                _dispatcher_instance = real if real is not None else DispatcherStub()
     return _dispatcher_instance
+
+
+def reset_dispatcher() -> None:
+    """Reset the singleton (test helper)."""
+    global _dispatcher_instance
+    with _dispatcher_lock:
+        _dispatcher_instance = None
