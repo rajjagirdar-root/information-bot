@@ -87,7 +87,7 @@ jobs:
             python -c "import main; print('main.py OK')"
 
       - name: Run Trivy vulnerability scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@0.35.0
         continue-on-error: true
         with:
           image-ref: information-bot:ci
@@ -100,7 +100,7 @@ jobs:
       - name: Upload Trivy SARIF report
         if: always()
         continue-on-error: true
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@0.35.0
         with:
           image-ref: information-bot:ci
           format: sarif
