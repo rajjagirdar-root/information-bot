@@ -1,0 +1,21 @@
+[run]
+omit =
+    test_*.py
+    tests/*
+    cli.py
+    main.py
+    example_*.py
+    scripts/*
+    setup.py
+    conftest.py
+
+[report]
+omit =
+    test_*.py
+    tests/*
+    cli.py
+    main.py
+    example_*.py
+    scripts/*
+    setup.py
+    conftest.py
