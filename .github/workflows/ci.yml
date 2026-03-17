@@ -99,6 +99,7 @@ jobs:
 
       - name: Upload Trivy SARIF report
         if: always()
+        continue-on-error: true
         uses: aquasecurity/trivy-action@0.28.0
         with:
           image-ref: information-bot:ci
