@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
 
 # ── Builder stage ──────────────────────────────────────────────────────────────
-FROM python:3.11-slim AS builder
+FROM python:3.13-slim-bookworm AS builder
 
 WORKDIR /build
 
-# Install build dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Install build dependencies and apply all security patches
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     gcc \
     && rm -rf /var/lib/apt/lists/*
 
@@ -14,10 +14,11 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 # ── Runtime stage ──────────────────────────────────────────────────────────────
-FROM python:3.11-slim AS runtime
+FROM python:3.13-slim-bookworm AS runtime
 
-# Create non-root user
-RUN useradd -r -u 1000 -s /sbin/nologin -d /app infobot
+# Apply security patches then create non-root user
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
+    && useradd -r -u 1000 -s /sbin/nologin -d /app infobot
 
 # Copy installed packages from builder
 COPY --from=builder /install /usr/local
