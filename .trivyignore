@@ -1,0 +1,12 @@
+# Trivy vulnerability ignore list
+#
+# Only add entries here for CVEs that are:
+#   1. Confirmed false positives, OR
+#   2. Have no available fix (unfixed) and have been risk-accepted
+#
+# The CI scan already uses --ignore-unfixed, so most unfixed CVEs are
+# automatically skipped. Add entries here only when needed.
+#
+# Format: <CVE-ID> [expiry-date] [# comment]
+# Example:
+# CVE-2023-XXXXX 2025-12-31 # risk-accepted: no fix available upstream
