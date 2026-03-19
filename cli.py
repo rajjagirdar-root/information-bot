@@ -445,6 +445,204 @@ def cmd_dashboard(args):
         dashboard.stop()
 
 
+def _prompt(prompt: str, default: str = "", valid: list = None, optional: bool = False) -> str:
+    """Prompt the user for input with an optional default and validation."""
+    display = f"{prompt} [{default}]: " if default else f"{prompt}: "
+    while True:
+        try:
+            value = input(display).strip()
+        except (KeyboardInterrupt, EOFError):
+            print("\nSetup cancelled.")
+            sys.exit(0)
+        if not value:
+            value = default
+        if optional and not value:
+            return value
+        if value and (valid is None or value in valid):
+            return value
+        if valid:
+            print(f"  Please enter one of: {', '.join(valid)}")
+        elif not value:
+            print("  Value is required.")
+
+
+def _prompt_bool(prompt: str, default: bool = True) -> bool:
+    """Prompt for a yes/no answer."""
+    default_str = "Y/n" if default else "y/N"
+    try:
+        answer = input(f"{prompt} [{default_str}]: ").strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        print("\nSetup cancelled.")
+        sys.exit(0)
+    if not answer:
+        return default
+    return answer in ("y", "yes")
+
+
+_SCHEDULE_SHORTCUTS = {
+    "1": ("every hour", "0 * * * *"),
+    "2": ("every 6 hours", "0 */6 * * *"),
+    "3": ("every 30 minutes", "*/30 * * * *"),
+    "4": ("every day at midnight", "0 0 * * *"),
+    "5": ("custom", None),
+}
+
+
+def _prompt_schedule(collector_name: str, default_cron: str) -> str:
+    """Prompt the user to choose a schedule for a collector."""
+    print(f"\n  Schedule for '{collector_name}':")
+    for key, (label, _) in _SCHEDULE_SHORTCUTS.items():
+        print(f"    {key}) {label}")
+    choice = _prompt("  Choose a schedule", default="1", valid=list(_SCHEDULE_SHORTCUTS.keys()))
+    label, cron = _SCHEDULE_SHORTCUTS[choice]
+    if cron is None:
+        cron = _prompt("  Enter cron expression (5 fields)", default=default_cron)
+    print(f"  → {label} ({cron})")
+    return cron
+
+
+def cmd_init(args):
+    """Interactive first-run setup wizard to configure collectors and write config.yaml."""
+    import shutil
+
+    config_path = Path(args.config)
+
+    print("=" * 60)
+    print("  Information Bot — Setup Wizard")
+    print("=" * 60)
+    print()
+
+    if config_path.exists() and not args.force:
+        print(f"  ⚠  '{config_path}' already exists.")
+        overwrite = _prompt_bool("  Overwrite it?", default=False)
+        if not overwrite:
+            print("  Keeping existing config. Run with --force to overwrite.")
+            sys.exit(0)
+
+    # ── Database ──────────────────────────────────────────────
+    print("\n── Database ──────────────────────────────────────────────")
+    db_path = _prompt("Database file path", default="data/information_bot.db")
+
+    # ── Logging ───────────────────────────────────────────────
+    print("\n── Logging ───────────────────────────────────────────────")
+    log_level = _prompt("Log level", default="INFO",
+                        valid=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"])
+    log_json = _prompt_bool("Use JSON log format (recommended for production)?", default=True)
+    log_file_str = _prompt("Log file path (leave blank to log to stdout only)", default="", optional=True).strip()
+    log_file = log_file_str if log_file_str else None
+
+    # ── Collectors ────────────────────────────────────────────
+    print("\n── Collectors ────────────────────────────────────────────")
+    print("  Available collectors: github, hn, rss")
+    print()
+
+    collectors_cfg = {}
+
+    # GitHub
+    enable_github = _prompt_bool("Enable GitHub trending collector?", default=True)
+    if enable_github:
+        schedule = _prompt_schedule("github", "0 */6 * * *")
+        timeout = int(_prompt("  Timeout (seconds)", default="30"))
+        github_lang = _prompt("  Filter by programming language (leave blank for all)", default="", optional=True)
+        github_since = _prompt("  Trending since", default="daily",
+                               valid=["daily", "weekly", "monthly"])
+        entry: dict = {
+            "enabled": True,
+            "schedule": schedule,
+            "timeout": timeout,
+        }
+        if github_lang:
+            entry["language"] = github_lang
+        entry["since"] = github_since
+        collectors_cfg["github"] = entry
+    else:
+        collectors_cfg["github"] = {"enabled": False, "schedule": "0 */6 * * *", "timeout": 30}
+
+    # Hacker News
+    print()
+    enable_hn = _prompt_bool("Enable Hacker News collector?", default=True)
+    if enable_hn:
+        schedule = _prompt_schedule("hn", "0 * * * *")
+        timeout = int(_prompt("  Timeout (seconds)", default="15"))
+        hn_limit = int(_prompt("  Max stories per run", default="30"))
+        collectors_cfg["hn"] = {
+            "enabled": True,
+            "schedule": schedule,
+            "timeout": timeout,
+            "limit": hn_limit,
+        }
+    else:
+        collectors_cfg["hn"] = {"enabled": False, "schedule": "0 * * * *", "timeout": 15}
+
+    # RSS
+    print()
+    enable_rss = _prompt_bool("Enable RSS feed collector?", default=True)
+    if enable_rss:
+        schedule = _prompt_schedule("rss", "*/30 * * * *")
+        timeout = int(_prompt("  Timeout (seconds)", default="20"))
+        print("  Enter RSS feed URLs (one per line, blank line when done):")
+        feed_urls = []
+        while True:
+            try:
+                url_entry = input("    URL: ").strip()
+            except (KeyboardInterrupt, EOFError):
+                print("\nSetup cancelled.")
+                sys.exit(0)
+            if not url_entry:
+                break
+            feed_urls.append(url_entry)
+        rss_entry: dict = {
+            "enabled": True,
+            "schedule": schedule,
+            "timeout": timeout,
+        }
+        if feed_urls:
+            rss_entry["feeds"] = feed_urls
+        collectors_cfg["rss"] = rss_entry
+    else:
+        collectors_cfg["rss"] = {"enabled": False, "schedule": "*/30 * * * *", "timeout": 20}
+
+    # ── Build YAML ────────────────────────────────────────────
+    import yaml  # local import to avoid hard dependency at module load
+
+    config_data = {
+        "database": {"path": db_path},
+        "logging": {
+            "level": log_level,
+            "file": log_file,
+            "json_format": log_json,
+        },
+        "collectors": collectors_cfg,
+    }
+
+    # Ensure parent directory exists
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Back up existing config if present
+    if config_path.exists():
+        backup = config_path.with_suffix(".yaml.bak")
+        shutil.copy2(config_path, backup)
+        print(f"\n  Backed up existing config to '{backup}'")
+
+    with open(config_path, "w") as f:
+        yaml.dump(config_data, f, default_flow_style=False, sort_keys=False, allow_unicode=True)
+
+    # ── Summary ───────────────────────────────────────────────
+    enabled_names = [name for name, cfg in collectors_cfg.items() if cfg.get("enabled")]
+    print()
+    print("=" * 60)
+    print(f"  ✓  Config written to '{config_path}'")
+    print(f"  Enabled collectors: {', '.join(enabled_names) if enabled_names else 'none'}")
+    print(f"  Database: {db_path}")
+    print()
+    print("  Next steps:")
+    print("    1. Review your config:  cat config.yaml")
+    print("    2. Run a collector now: python cli.py bot run <name>")
+    print("    3. Check the schedule:  python cli.py bot status")
+    print("    4. View statistics:     python cli.py stats")
+    print("=" * 60)
+
+
 def main():
     """Main CLI entry point."""
     parser = argparse.ArgumentParser(
@@ -556,6 +754,23 @@ def main():
     serve_parser.add_argument("--config", default="config.yaml", help="Path to config.yaml")
     serve_parser.set_defaults(func=cmd_serve)
 
+    # Init (setup wizard) command
+    init_parser = subparsers.add_parser(
+        "init",
+        help="Interactive first-run setup wizard — configure collectors and write config.yaml"
+    )
+    init_parser.add_argument(
+        "--config",
+        default="config.yaml",
+        help="Path to write config.yaml (default: config.yaml)"
+    )
+    init_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite existing config.yaml without prompting"
+    )
+    init_parser.set_defaults(func=cmd_init)
+
     # Bot commands
     bot_parser = subparsers.add_parser("bot", help="Scheduler and bot operations")
     bot_subparsers = bot_parser.add_subparsers(dest="subcommand")
@@ -587,6 +802,8 @@ def main():
             dashboard_parser.print_help()
         elif args.command == "bot":
             bot_parser.print_help()
+        elif args.command == "init":
+            init_parser.print_help()
         sys.exit(1)
 
 
