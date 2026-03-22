@@ -34,6 +34,7 @@ Example Usage:
 
 import json
 import logging
+import threading
 import time
 import uuid
 from abc import ABC, abstractmethod
@@ -220,6 +221,7 @@ class InMemoryDLQ(DeadLetterQueue):
     def __init__(self):
         """Initialize in-memory DLQ."""
         self.items: Dict[str, DLQItem] = {}
+        self._lock = threading.Lock()
     
     def send(
         self,
@@ -243,15 +245,17 @@ class InMemoryDLQ(DeadLetterQueue):
             metadata=metadata,
             max_retries=max_retries
         )
-        
-        self.items[item_id] = dlq_item
+
+        with self._lock:
+            self.items[item_id] = dlq_item
         logger.warning(f"Item sent to DLQ: {error_type} - {reason[:100]}")
         
         return item_id
     
     def get(self, item_id: str) -> Optional[DLQItem]:
         """Get item from DLQ."""
-        return self.items.get(item_id)
+        with self._lock:
+            return self.items.get(item_id)
     
     def list_items(
         self,
@@ -260,7 +264,8 @@ class InMemoryDLQ(DeadLetterQueue):
         error_type: Optional[str] = None
     ) -> List[DLQItem]:
         """List items in DLQ."""
-        items = list(self.items.values())
+        with self._lock:
+            items = list(self.items.values())
         
         # Apply filters
         if source:
@@ -279,30 +284,32 @@ class InMemoryDLQ(DeadLetterQueue):
     
     def remove(self, item_id: str) -> bool:
         """Remove item from DLQ."""
-        if item_id in self.items:
-            del self.items[item_id]
-            return True
+        with self._lock:
+            if item_id in self.items:
+                del self.items[item_id]
+                return True
         return False
     
     def retry(self, item_id: str) -> Optional[Dict[str, Any]]:
         """Mark item for retry."""
-        item = self.items.get(item_id)
-        if not item:
-            return None
+        with self._lock:
+            item = self.items.get(item_id)
+            if not item:
+                return None
+            
+            # Check if max retries exceeded
+            if item.retry_count >= item.max_retries:
+                logger.warning(
+                    f"DLQ item {item_id} exceeded max retries ({item.max_retries}), "
+                    "removing from DLQ"
+                )
+                del self.items[item_id]
+                return None
         
-        # Check if max retries exceeded
-        if item.retry_count >= item.max_retries:
-            logger.warning(
-                f"DLQ item {item_id} exceeded max retries ({item.max_retries}), "
-                "removing from DLQ"
-            )
-            self.remove(item_id)
-            return None
-        
-        # Increment retry count
-        item.retry_count += 1
-        item.last_retry = datetime.utcnow().isoformat()
-        
+            # Increment retry count
+            item.retry_count += 1
+            item.last_retry = datetime.utcnow().isoformat()
+
         logger.info(
             f"Retrying DLQ item {item_id} (attempt {item.retry_count}/{item.max_retries})"
         )
@@ -311,32 +318,33 @@ class InMemoryDLQ(DeadLetterQueue):
     
     def clear(self, older_than_days: Optional[int] = None) -> int:
         """Clear items from DLQ."""
-        if older_than_days is None:
-            count = len(self.items)
-            self.items.clear()
-            return count
-        
-        # Filter by age
-        cutoff_time = time.time() - (older_than_days * 86400)
-        items_to_remove = []
-        
-        for item_id, item in self.items.items():
-            item_time = datetime.fromisoformat(item.timestamp).timestamp()
-            if item_time < cutoff_time:
-                items_to_remove.append(item_id)
-        
-        for item_id in items_to_remove:
-            del self.items[item_id]
-        
-        return len(items_to_remove)
+        with self._lock:
+            if older_than_days is None:
+                count = len(self.items)
+                self.items.clear()
+                return count
+            
+            # Filter by age
+            cutoff_time = time.time() - (older_than_days * 86400)
+            items_to_remove = [
+                item_id for item_id, item in self.items.items()
+                if datetime.fromisoformat(item.timestamp).timestamp() < cutoff_time
+            ]
+            
+            for item_id in items_to_remove:
+                del self.items[item_id]
+            
+            return len(items_to_remove)
     
     def size(self) -> int:
         """Get DLQ size."""
-        return len(self.items)
+        with self._lock:
+            return len(self.items)
     
     def get_stats(self) -> Dict[str, Any]:
         """Get DLQ statistics."""
-        items = list(self.items.values())
+        with self._lock:
+            items = list(self.items.values())
         
         # Count by error type
         error_counts: Dict[str, int] = {}

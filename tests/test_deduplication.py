@@ -227,13 +227,17 @@ class TestFileStore:
         # File should be saved after cleanup
         assert fp.exists()
 
-    def test_cleanup_expired_nothing_removed_does_not_save(self, tmp_path):
+    def test_cleanup_expired_nothing_removed_does_not_change_file(self, tmp_path):
         fp = tmp_path / "dedup.json"
         store = FileStore(fp, auto_load=False)
         store.add("h1", timestamp=time.time())
+        # add() now persists to disk immediately (fix for FileStore.add() bug)
+        assert fp.exists()
+        mtime_before = fp.stat().st_mtime
         removed = store.cleanup_expired(ttl_seconds=1000)
         assert removed == 0
-        assert not fp.exists()
+        # File should not be re-written when nothing was removed
+        assert fp.stat().st_mtime == mtime_before
 
     def test_save_creates_parent_dirs(self, tmp_path):
         fp = tmp_path / "subdir" / "nested" / "dedup.json"

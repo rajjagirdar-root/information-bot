@@ -4,6 +4,8 @@ RSS Feed Collector
 Fetches and parses RSS/Atom feeds using feedparser.
 """
 
+import io
+import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional
@@ -62,7 +64,10 @@ class RSSCollector(BaseCollector):
     def fetch(self) -> Any:
         """
         Fetch RSS feed using feedparser with timeout support.
-        
+
+        Uses urllib.request with an explicit timeout to avoid mutating the
+        global socket default timeout, which is not thread-safe.
+
         Returns:
             Parsed feed object from feedparser
             
@@ -70,19 +75,15 @@ class RSSCollector(BaseCollector):
             FetchError: If feed fetch or parse fails
         """
         try:
-            # feedparser doesn't natively support timeouts, so we use a custom approach
-            import socket
-            
-            # Set socket timeout globally for this operation
-            original_timeout = socket.getdefaulttimeout()
-            try:
-                socket.setdefaulttimeout(self.timeout)
-                # feedparser handles both RSS and Atom feeds
-                feed = feedparser.parse(self.feed_url)
-            finally:
-                # Restore original timeout
-                socket.setdefaulttimeout(original_timeout)
-            
+            req = urllib.request.Request(
+                self.feed_url,
+                headers={"User-Agent": "information-bot/1.0 (feedparser)"},
+            )
+            with urllib.request.urlopen(req, timeout=self.timeout) as response:
+                raw_content = response.read()
+
+            feed = feedparser.parse(io.BytesIO(raw_content))
+
             # Check for parsing errors
             if hasattr(feed, 'bozo') and feed.bozo:
                 bozo_exception = getattr(feed, 'bozo_exception', None)
@@ -94,13 +95,13 @@ class RSSCollector(BaseCollector):
                 raise FetchError(f"No entries found in feed: {self.feed_url}")
                 
             return feed
-            
-        except socket.timeout:
-            raise FetchError(f"Timeout fetching RSS feed from {self.feed_url} after {self.timeout}s")
+
+        except FetchError:
+            raise
+        except TimeoutError as e:
+            raise FetchError(f"Timeout fetching RSS feed from {self.feed_url} after {self.timeout}s") from e
         except Exception as e:
-            if isinstance(e, FetchError):
-                raise
-            raise FetchError(f"Failed to fetch RSS feed from {self.feed_url}: {e}")
+            raise FetchError(f"Failed to fetch RSS feed from {self.feed_url}: {e}") from e
     
     def parse(self, raw_data: Any) -> list[dict]:
         """
