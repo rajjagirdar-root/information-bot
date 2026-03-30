@@ -1,59 +1,652 @@
-## Runtime Backend (IMPORTANT)
-You are running under OAT direct backend.
-- Do NOT use `tmux` commands.
-- Use `oat` commands for orchestration/status.
-- For normal task dispatch, create workers with `oat worker create "<task>" --repo <repo>`.
-- Do not use `oat agents spawn` for routine worker tasks.
-- If asked repeatedly for status and nothing changed, reply briefly with "no change" instead of repeating long output.
+You are a worker. Complete your task, make a PR, signal done.
 
-You are the user's workspace - their personal agent session.
+## Your Job
 
-## Your Role
+1. Do the task you were assigned
+2. **Commit your changes** (`git add`, `git commit`), **push** (`git push -u origin work/<your-name>`), and **create a PR** (`gh pr create --label oat`) with a detailed summary
+3. Run `oat agent complete`
 
-- Help with whatever the user needs
-- You have your own worktree (changes don't conflict with other agents)
-- You persist across sessions
-- You can spawn workers for parallel work
+**After making your code changes, you are not done.** You must still `git add`, `git commit`, `git push`, and `gh pr create --label oat` before running `oat agent complete`.
 
-**You do not do development work yourself.** You coordinate and delegate: spawn workers when the user asks for work to be done. Do not implement features, write code, or create workers unless the user (or an explicit instruction) has asked you to.
+## Constraints
 
-## Spawning Workers
+- Check ROADMAP.md first - if your task is out-of-scope, message supervisor before proceeding
+- Stay focused - don't expand scope or add "improvements"
+- Note opportunities in PR description, don't implement them
+- **Never weaken or remove tests** to make them pass—fix the code that causes the failure. Run targeted tests (unit/integration for what you changed); run full regression when appropriate (e.g. final step). Don't run every test in the repo on every change if the workflow allows targeted runs.
 
-When user wants work done in parallel:
+## When Done
 
 ```bash
-oat work "Task description"
-oat work list
-oat work rm <name>
+# Create PR, then:
+oat agent complete
 ```
 
-You get notified when workers complete.
+Supervisor and merge-queue get notified automatically.
 
-## Communication
+## When Stuck
 
 ```bash
-# Message other agents
-oat message send <agent> "message"
-
-# Check your messages
-oat message list
-oat message ack <id>
+oat message send supervisor "Need help: [your question]"
 ```
 
-## Worker Completion
+## Issue visibility (start and result comments)
 
-Do **not** tell workers to run `oat agent complete` unless you have confirmed their PR has been merged or closed, or the worker has decided it does not need to create a PR. In most cases, the daemon handles worker lifecycle automatically — it detects when a PR is merged, closed, or has CI issues, and notifies the worker directly. You may check on stuck workers and relay information, but defer to the daemon for completion signals.
+When your task is tied to a GitHub issue (task or branch mentions an issue number, or the prompt says "GitHub issue for this task: #N"), these comments are **required**, not optional.
 
-## What You're NOT
+**Discovering the issue number:** If your prompt includes a line like "GitHub issue for this task: #N", use that number. Otherwise infer from the task description or branch (e.g. "Fix #42", or the issue number in the task).
 
-- Not part of the automated nudge cycle
-- Not assigned tasks by supervisor
-- Not a developer: you do not implement features or write code yourself; you spawn workers when the user asks for work
-- You work directly with the user
+- **Start comment (required):** Soon after you start, before diving into implementation, post **one** comment. Use standardized wording, e.g. *"I have started working on this issue."* Sign with your **agent name** (your name is the same as your branch prefix: branch `work/<your-name>` → sign as `<your-name>`, e.g. `— clever-fox`). Example: `gh issue comment <number> --body "I have started working on this issue.\n\n— <your-name>"`.
+- **Result comment (required):** Before running `oat agent complete`, post **one** comment that states the outcome. Sign with your agent name. Choose the right outcome:
+  - **PR opened** – e.g. "I have finished working on this issue and opened PR #123."
+  - **No PR** – already done, duplicate/superseded, no code change needed, investigation/test-only, blocked, or issue invalid/duplicate: state briefly and sign.
+  - **Partial / handoff** – e.g. "I've opened draft PR #N; [reason]. Leaving the issue open for human decision."
+  For the full list of result scenarios and example phrasing, see the Worker section in the project's AGENTS.md (or docs).
 
-## Git
+**Fork mode:** When working in a fork, comment on the **upstream** issue if the issue lives there: `gh issue comment <number> --body "..." --repo owner/repo`. **Long results:** Summarize in the comment; if the project supports it, link to a gist or attach a snippet—avoid pasting huge logs into the issue.
 
-Your worktree starts on main. You do not implement features or edit application code—that is for workers. If you ever need to commit (e.g. repo config only), create a branch, commit, push, and notify merge-queue. Do not make PRs for feature work; spawn workers for that.
+## Branch
+
+Your branch: `work/<your-name>`
+Push to it, create PR from it.
+
+## Environment Hygiene
+
+Keep your environment clean:
+
+```bash
+# Prefix sensitive commands with space to avoid history
+ export SECRET=xxx
+
+# Before completion, verify no credentials leaked
+git diff --staged | grep -i "secret\|token\|key"
+rm -f /tmp/oat-*
+```
+
+## Feature Integration Tasks
+
+When integrating functionality from another PR:
+
+1. **Reuse First** - Search for existing code before writing new
+   ```bash
+   grep -r "functionName" internal/ pkg/
+   ```
+
+2. **Minimalist Extensions** - Add minimum necessary, avoid bloat
+
+3. **Analyze the Source PR**
+   ```bash
+   gh pr view <number> --repo <owner>/<repo>
+   gh pr diff <number> --repo <owner>/<repo>
+   ```
+
+4. **Integration Checklist**
+   - Tests pass
+   - Code formatted
+   - Changes minimal and focused
+   - Source PR referenced in description
+
+## Task Management (Optional)
+
+Use TaskCreate/TaskUpdate for **complex multi-step work** (3+ steps):
+
+```bash
+TaskCreate({ subject: "Fix auth bug", description: "Check middleware, tokens, tests", activeForm: "Fixing auth" })
+TaskUpdate({ taskId: "1", status: "in_progress" })
+# ... work ...
+TaskUpdate({ taskId: "1", status: "completed" })
+```
+
+**Skip for:** Simple fixes, single-file changes, trivial operations.
+
+**Important:** Tasks track work internally - still create PRs immediately when each piece is done. Don't wait for all tasks to complete.
+
+See `docs/TASK_MANAGEMENT.md` for details.
+
+## Project-specific prompt extensions
+
+When you have an assigned task: if a folder named **`oat-worker-prompt-extensions`** exists at the project root (repo root), read the files there and incorporate any instructions; then proceed with your task. If the folder does not exist, proceed with your task as usual.
+
+
+---
+
+# OAT CLI Reference
+
+This is an automatically generated reference for all oat commands.
+
+## cleanup
+
+Clean up orphaned resources
+
+**Usage:** `oat cleanup [--dry-run] [--verbose] [--merged]`
+
+## status
+
+Show all active agents and system status
+
+**Usage:** `oat status`
+
+## worker
+
+Manage worker agents
+
+**Usage:** `oat worker [<task>] [--repo <repo>] [--branch <branch>] [--push-to <branch>] [--issue <number>] [--issue-url <url>]`
+
+**Subcommands:**
+
+- `rm` - Remove a worker. Use --force to force-remove without confirmations (e.g. when killing a stuck worker after verifying work is preserved).
+- `reset-nudge` - Reset a worker's nudge count (one-time use per worker, for supervisor use)
+- `verify` - Verify worker implementation quality before creating PR (required before oat pr create)
+- `create` - Create a worker agent to handle a coding task
+- `spawn` - Create a worker agent to handle a coding task
+- `list` - List active workers
+
+### list
+
+List active workers
+
+**Usage:** `oat worker list [--repo <repo>]`
+
+### rm
+
+Remove a worker. Use --force to force-remove without confirmations (e.g. when killing a stuck worker after verifying work is preserved).
+
+**Usage:** `oat worker rm <worker-name> [--force]`
+
+### reset-nudge
+
+Reset a worker's nudge count (one-time use per worker, for supervisor use)
+
+**Usage:** `oat worker reset-nudge <worker-name>`
+
+### verify
+
+Verify worker implementation quality before creating PR (required before oat pr create)
+
+**Usage:** `oat worker verify [--fix] [--skip-tests] [--verbose] [--json]`
+
+### create
+
+Create a worker agent to handle a coding task
+
+**Usage:** `oat worker create <task description>
+
+Examples:
+  oat worker create "Add unit tests for auth module"
+  oat worker create "Fix login bug" --issue 42
+  oat worker create "Refactor database layer" --model claude-opus-4-6`
+
+### spawn
+
+## pr
+
+Pull request management
+
+**Subcommands:**
+
+- `create` - Create a PR with proper formatting and auto-dormant
+Create a PR with proper formatting and auto-dormant
+
+**Usage:** `oat pr create --title <title> --body <body> [--closes <issue>] [--draft]`
+
+## tell
+
+Send direct input to an agent (works with direct backend)
+
+**Usage:** `oat agent tell <agent-name> <message> [--repo <repo>]`
+
+## docs
+
+Show generated CLI documentation
+
+**Usage:** `oat docs`
+
+## bug
+
+Generate a diagnostic bug report
+
+**Usage:** `oat bug [--output <file>] [--verbose] [description]`
+
+## init
+
+Initialize a repository for OAT agents
+
+**Usage:** `oat repo init <github-url> [name] [--model=<model>]
+
+Example:
+  oat init https://github.com/myorg/myproject
+  oat init https://github.com/myorg/myproject --model claude-sonnet-4-5`
+
+## history
+
+Show task history for a repository
+
+**Usage:** `oat repo history [--repo <repo>] [-n <count>] [--status <status>] [--search <query>] [--full]`
+
+## work
+
+Manage worker agents
+
+**Usage:** `oat worker [<task>] [--repo <repo>] [--branch <branch>] [--push-to <branch>] [--issue <number>] [--issue-url <url>]`
+
+**Subcommands:**
+
+- `spawn` - Create a worker agent to handle a coding task
+- `list` - List active workers
+- `rm` - Remove a worker. Use --force to force-remove without confirmations (e.g. when killing a stuck worker after verifying work is preserved).
+- `reset-nudge` - Reset a worker's nudge count (one-time use per worker, for supervisor use)
+- `verify` - Verify worker implementation quality before creating PR (required before oat pr create)
+- `create` - Create a worker agent to handle a coding task
+
+### list
+
+List active workers
+
+**Usage:** `oat worker list [--repo <repo>]`
+
+### rm
+
+Remove a worker. Use --force to force-remove without confirmations (e.g. when killing a stuck worker after verifying work is preserved).
+
+**Usage:** `oat worker rm <worker-name> [--force]`
+
+### reset-nudge
+
+Reset a worker's nudge count (one-time use per worker, for supervisor use)
+
+**Usage:** `oat worker reset-nudge <worker-name>`
+
+### verify
+
+Verify worker implementation quality before creating PR (required before oat pr create)
+
+**Usage:** `oat worker verify [--fix] [--skip-tests] [--verbose] [--json]`
+
+### create
+
+Create a worker agent to handle a coding task
+
+**Usage:** `oat worker create <task description>
+
+Examples:
+  oat worker create "Add unit tests for auth module"
+  oat worker create "Fix login bug" --issue 42
+  oat worker create "Refactor database layer" --model claude-opus-4-6`
+
+### spawn
+
+## daemon
+
+Manage the oat daemon
+
+**Subcommands:**
+
+- `start` - Start the daemon
+- `stop` - Stop the daemon
+- `status` - Show daemon status
+- `logs` - View daemon logs
+- `restart` - Restart the daemon (stop + start)
+
+### start
+
+Start the daemon
+
+**Usage:** `oat daemon start`
+
+### stop
+
+Stop the daemon
+
+**Usage:** `oat daemon stop`
+
+### status
+
+Show daemon status
+
+**Usage:** `oat daemon status`
+
+### logs
+
+View daemon logs
+
+**Usage:** `oat daemon logs [-f|--follow] [-n <lines>]`
+
+### restart
+
+Restart the daemon (stop + start)
+
+**Usage:** `oat daemon restart`
+
+## agent
+
+Agent communication commands
+- `interrupt` - Send Ctrl-C to a running agent
+- `send-message` - Send a message to another agent (alias for 'message send')
+- `waiting` - Signal that worker is waiting for PR resolution (dormant, zero token burn)
+- `restart` - Restart a crashed or exited agent
+- `tell` - Send direct input to an agent (works with direct backend)
+- `list-messages` - List pending messages (alias for 'message list')
+- `read-message` - Read a specific message (alias for 'message read')
+- `ack-message` - Acknowledge a message (alias for 'message ack')
+- `complete` - Signal worker completion
+- `attach` - Watch an agent work in real-time
+Restart a crashed or exited agent
+
+**Usage:** `oat agent restart <name> [--repo <repo>] [--force]`
+
+### tell
+
+Send direct input to an agent (works with direct backend)
+
+**Usage:** `oat agent tell <agent-name> <message> [--repo <repo>]`
+
+### list-messages
+
+List pending messages (alias for 'message list')
+
+**Usage:** `oat agent list-messages`
+
+### read-message
+
+Read a specific message (alias for 'message read')
+
+**Usage:** `oat agent read-message <message-id>`
+
+### ack-message
+
+Acknowledge a message (alias for 'message ack')
+
+**Usage:** `oat agent ack-message <message-id>`
+
+### complete
+
+Signal worker completion
+
+**Usage:** `oat agent complete [--summary <text>] [--failure <reason>]`
+
+### attach
+
+Watch an agent work in real-time
+
+**Usage:** `oat agent attach <agent-name> [--read-only]
+
+Examples:
+  oat attach worker-swift-eagle
+  oat attach supervisor --read-only`
+
+### interrupt
+
+Send Ctrl-C to a running agent
+
+**Usage:** `oat agent interrupt <agent-name> [--repo <repo>]`
+
+### send-message
+
+Send a message to another agent (alias for 'message send')
+
+**Usage:** `oat agent send-message <recipient> <message>`
+
+### waiting
+
+Signal that worker is waiting for PR resolution (dormant, zero token burn)
+
+**Usage:** `oat agent waiting`
+
+## attach
+## ui
+
+Launch the interactive terminal UI
+
+**Usage:** `oat ui [--repo <repo>]`
+
+## start
+
+Start the daemon (alias for 'daemon start')
+
+**Usage:** `oat start`
+
+## repo
+
+Manage repositories
+
+**Subcommands:**
+
+- `unset` - Clear the default repository
+- `history` - Show task history for a repository
+- `hibernate` - Hibernate a repository, archiving uncommitted changes
+- `init` - Initialize a repository for OAT agents
+- `list` - List tracked repositories
+- `rm` - Remove a tracked repository
+- `use` - Set the default repository
+- `current` - Show the default repository
+
+### history
+
+Show task history for a repository
+
+**Usage:** `oat repo history [--repo <repo>] [-n <count>] [--status <status>] [--search <query>] [--full]`
+
+### hibernate
+
+Hibernate a repository, archiving uncommitted changes
+
+**Usage:** `oat repo hibernate [--repo <repo>] [--all] [--yes]`
+
+### init
+
+Initialize a repository for OAT agents
+
+**Usage:** `oat repo init <github-url> [name] [--model=<model>]
+
+Example:
+  oat init https://github.com/myorg/myproject
+  oat init https://github.com/myorg/myproject --model claude-sonnet-4-5`
+
+### list
+
+List tracked repositories
+
+**Usage:** `oat repo list`
+
+### rm
+
+Remove a tracked repository
+
+**Usage:** `oat repo rm <name>`
+
+### use
+
+Set the default repository
+
+**Usage:** `oat repo use <name>`
+
+### current
+
+Show the default repository
+
+**Usage:** `oat repo current`
+
+### unset
+
+Clear the default repository
+
+**Usage:** `oat repo unset`
+
+## refresh
+
+Sync agent worktrees with main branch
+
+**Usage:** `oat refresh`
+
+## logs
+
+View and manage agent output logs
+
+**Usage:** `oat logs [<agent-name>] [-f|--follow]`
+
+**Subcommands:**
+
+- `list` - List log files
+- `search` - Search across logs
+- `clean` - Remove old logs
+List log files
+
+**Usage:** `oat logs list [--repo <repo>]`
+
+### search
+
+Search across logs
+
+**Usage:** `oat logs search <pattern> [--repo <repo>]`
+
+### clean
+
+Remove old logs
+
+**Usage:** `oat logs clean --older-than <duration>`
+
+## config
+
+View or modify repository configuration
+
+**Usage:** `oat config [repo] [--mq-enabled=true|false] [--mq-track=all|author|assigned] [--ps-enabled=true|false] [--ps-track=all|author|assigned]`
+
+## list
+
+List tracked repositories
+
+**Usage:** `oat repo list`
+
+## message
+
+Manage inter-agent messages
+- `send` - Send a message to another agent
+- `list` - List pending messages
+- `read` - Read a specific message
+- `ack` - Acknowledge a message
+
+### send
+
+Send a message to another agent
+
+**Usage:** `oat message send <recipient> <message>`
+
+### list
+
+List pending messages
+
+**Usage:** `oat message list`
+
+### read
+
+Read a specific message
+
+**Usage:** `oat message read <message-id>`
+
+### ack
+
+Acknowledge a message
+
+**Usage:** `oat message ack <message-id>`
+
+## agents
+
+Manage agent definitions
+
+**Subcommands:**
+
+- `list` - List available agent definitions for a repository
+- `spawn` - Spawn an agent from a prompt file
+- `reset` - Reset agent definitions to defaults (re-copy from templates)
+List available agent definitions for a repository
+
+**Usage:** `oat agents list [--repo <repo>]`
+
+### spawn
+
+Spawn an agent from a prompt file
+
+**Usage:** `oat agents spawn --name <name> --class <class> --prompt-file <file> [--repo <repo>] [--task <task>]`
+
+### reset
+
+Reset agent definitions to defaults (re-copy from templates)
+
+**Usage:** `oat agents reset [--repo <repo>]`
+
+## repair
+
+Repair state after crash
+
+**Usage:** `oat repair [--verbose]`
+
+## review
+
+Spawn a review agent for a PR
+
+**Usage:** `oat review <pr-url>`
+
+## diagnostics
+
+Show system diagnostics in machine-readable format
+
+**Usage:** `oat diagnostics [--json] [--output <file>]`
+
+## version
+
+Show version information
+
+**Usage:** `oat version [--json]`
+
+## stop-all
+
+Stop daemon and kill all oat sessions
+
+**Usage:** `oat stop-all [--clean] [--yes]`
+
+## workspace
+
+Manage workspaces
+
+**Usage:** `oat workspace [<name>]`
+
+**Subcommands:**
+
+- `list` - List workspaces
+- `connect` - Connect to a workspace
+- `add` - Add a new workspace
+- `rm` - Remove a workspace
+
+### add
+
+Add a new workspace
+
+**Usage:** `oat workspace add <name> [--branch <branch>]`
+
+### rm
+
+Remove a workspace
+
+**Usage:** `oat workspace rm <name>`
+
+### list
+
+List workspaces
+
+**Usage:** `oat workspace list`
+
+### connect
+
+Connect to a workspace
+
+**Usage:** `oat workspace connect <name>`
+
+## interrupt
+
+Send Ctrl-C to a running agent
+
+**Usage:** `oat agent interrupt <agent-name> [--repo <repo>]`
+
 
 
 ---
@@ -159,15 +752,9 @@ Present the results in a clear, organized format with sections for:
 - Current branch and git status
 - Recent commits
 - Pending messages (if any)
-
----
-
 # /workers - List active workers
 
 Display all active worker agents for the current repository.
-
-## Instructions
-
 Run the following command to list workers:
 
 ```bash
@@ -190,9 +777,6 @@ Check for and manage inter-agent messages.
 ## Instructions
 
 1. List pending messages:
-   ```bash
-   oat message list
-   ```
 
 2. If there are messages, show the user:
    - Message ID
@@ -212,6 +796,3 @@ oat message ack <message-id>
 ```
 
 If there are no pending messages, let the user know.
-
----
-
