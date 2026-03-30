@@ -742,7 +742,7 @@ class Dispatcher:
         concurrency_limit = min(
             max_concurrency or self._max_workers, self._max_queue_size
         )
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
 
         # Bounded semaphore provides backpressure
         semaphore = asyncio.Semaphore(concurrency_limit)
@@ -792,7 +792,7 @@ class Dispatcher:
         if self._closed:
             raise DispatcherError("Dispatcher has been closed")
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         job = CollectorJob(
             collector=collector,
             collector_name=collector.name,

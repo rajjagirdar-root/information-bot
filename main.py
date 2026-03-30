@@ -129,11 +129,66 @@ def _run_scheduler():
 
 
 def _collect_all():
-    """Placeholder: import and run all enabled collectors."""
+    """Import and run all enabled collectors from config."""
     logger = get_logger("scheduler")
-    # Collectors can be added here or driven by a config file.
-    # For now we just log a heartbeat so health checks remain green.
-    logger.info("No collectors configured — heartbeat only")
+
+    try:
+        from config.config import load_config
+        cfg = load_config()
+        enabled = cfg.get_enabled_collectors()
+    except Exception as exc:
+        logger.warning(f"Could not load collector config: {exc}; skipping run")
+        return
+
+    if not enabled:
+        logger.info("No collectors enabled — heartbeat only")
+        return
+
+    from collectors.github import fetch_trending
+    from collectors.hn import fetch_top_stories
+    from collectors.rss import RSSCollector
+
+    collector_map = {
+        "github": lambda cfg: _run_github(cfg, logger),
+        "hn": lambda cfg: _run_hn(cfg, logger),
+        "rss": lambda cfg: _run_rss(cfg, logger),
+    }
+
+    for name, collector_cfg in enabled.items():
+        runner = collector_map.get(name)
+        if runner is None:
+            logger.warning(f"Unknown collector '{name}' in config — skipping")
+            continue
+        try:
+            runner(collector_cfg)
+        except Exception as exc:
+            logger.error(f"Collector '{name}' failed: {exc}", exc_info=True)
+
+
+def _run_github(collector_cfg, logger):
+    from collectors.github import fetch_trending
+    timeout = collector_cfg.timeout
+    repos = fetch_trending(timeout=timeout)
+    logger.info(f"github: fetched {len(repos)} trending repos")
+
+
+def _run_hn(collector_cfg, logger):
+    from collectors.hn import fetch_top_stories
+    timeout = collector_cfg.timeout
+    stories = fetch_top_stories(timeout=timeout)
+    logger.info(f"hn: fetched {len(stories)} top stories")
+
+
+def _run_rss(collector_cfg, logger):
+    from collectors.rss import RSSCollector
+    feed_urls = collector_cfg.extra.get("feeds", [])
+    if not feed_urls:
+        logger.info("rss: no feeds configured in config.yaml extras — skipping")
+        return
+    for url in feed_urls:
+        collector = RSSCollector(feed_url=url, timeout=collector_cfg.timeout)
+        result = collector.run()
+        logger.info(f"rss: fetched from {url} — status={result.status}")
 
 
 # ---------------------------------------------------------------------------

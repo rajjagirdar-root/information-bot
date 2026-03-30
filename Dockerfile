@@ -28,6 +28,9 @@ WORKDIR /app
 COPY --chown=infobot:infobot collectors/ ./collectors/
 COPY --chown=infobot:infobot storage/ ./storage/
 COPY --chown=infobot:infobot observability/ ./observability/
+COPY --chown=infobot:infobot config/ ./config/
+COPY --chown=infobot:infobot api/ ./api/
+COPY --chown=infobot:infobot bot/ ./bot/
 COPY --chown=infobot:infobot cli.py ./
 COPY --chown=infobot:infobot main.py ./
 COPY --chown=infobot:infobot scripts/healthcheck.sh ./scripts/healthcheck.sh

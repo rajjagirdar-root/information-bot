@@ -33,6 +33,7 @@ Example Usage:
 import hashlib
 import json
 import logging
+import threading
 import time
 from abc import ABC, abstractmethod
 from collections import OrderedDict
@@ -110,10 +111,12 @@ class InMemoryStore(DeduplicationStore):
         """
         self.max_size = max_size
         self.hashes: OrderedDict[str, float] = OrderedDict()
+        self._lock = threading.Lock()
     
     def contains(self, content_hash: str) -> bool:
         """Check if hash exists in store."""
-        return content_hash in self.hashes
+        with self._lock:
+            return content_hash in self.hashes
     
     def add(self, content_hash: str, timestamp: Optional[float] = None) -> None:
         """
@@ -125,28 +128,32 @@ class InMemoryStore(DeduplicationStore):
         """
         if timestamp is None:
             timestamp = time.time()
-        
-        # Move to end (most recently used)
-        if content_hash in self.hashes:
-            self.hashes.move_to_end(content_hash)
-        else:
-            self.hashes[content_hash] = timestamp
-        
-        # Evict oldest if over max_size
-        if self.max_size and len(self.hashes) > self.max_size:
-            self.hashes.popitem(last=False)  # Remove oldest (FIFO)
+
+        with self._lock:
+            # Move to end (most recently used)
+            if content_hash in self.hashes:
+                self.hashes.move_to_end(content_hash)
+            else:
+                self.hashes[content_hash] = timestamp
+            
+            # Evict oldest if over max_size
+            if self.max_size and len(self.hashes) > self.max_size:
+                self.hashes.popitem(last=False)  # Remove oldest (FIFO)
     
     def remove(self, content_hash: str) -> None:
         """Remove hash from store."""
-        self.hashes.pop(content_hash, None)
+        with self._lock:
+            self.hashes.pop(content_hash, None)
     
     def clear(self) -> None:
         """Clear all hashes."""
-        self.hashes.clear()
+        with self._lock:
+            self.hashes.clear()
     
     def size(self) -> int:
         """Return number of hashes in store."""
-        return len(self.hashes)
+        with self._lock:
+            return len(self.hashes)
     
     def cleanup_expired(self, ttl_seconds: Optional[int] = None) -> int:
         """
@@ -163,13 +170,14 @@ class InMemoryStore(DeduplicationStore):
         
         current_time = time.time()
         cutoff_time = current_time - ttl_seconds
-        
-        # Find expired hashes
-        expired = [h for h, ts in self.hashes.items() if ts < cutoff_time]
-        
-        # Remove them
-        for h in expired:
-            del self.hashes[h]
+
+        with self._lock:
+            # Find expired hashes
+            expired = [h for h, ts in self.hashes.items() if ts < cutoff_time]
+            
+            # Remove them
+            for h in expired:
+                del self.hashes[h]
         
         if expired:
             logger.info(f"Cleaned up {len(expired)} expired hashes (TTL={ttl_seconds}s)")
@@ -199,33 +207,39 @@ class FileStore(DeduplicationStore):
         """
         self.file_path = Path(file_path)
         self.hashes: Dict[str, float] = {}
+        self._lock = threading.Lock()
         
         if auto_load and self.file_path.exists():
             self.load()
     
     def contains(self, content_hash: str) -> bool:
         """Check if hash exists in store."""
-        return content_hash in self.hashes
+        with self._lock:
+            return content_hash in self.hashes
     
     def add(self, content_hash: str, timestamp: Optional[float] = None) -> None:
         """Add hash to store and save to file."""
         if timestamp is None:
             timestamp = time.time()
-        
-        self.hashes[content_hash] = timestamp
-        # Auto-save after each add (could be optimized with batch writes)
+
+        with self._lock:
+            self.hashes[content_hash] = timestamp
+            self._save_locked()
     
     def remove(self, content_hash: str) -> None:
         """Remove hash from store."""
-        self.hashes.pop(content_hash, None)
+        with self._lock:
+            self.hashes.pop(content_hash, None)
     
     def clear(self) -> None:
         """Clear all hashes."""
-        self.hashes.clear()
+        with self._lock:
+            self.hashes.clear()
     
     def size(self) -> int:
         """Return number of hashes in store."""
-        return len(self.hashes)
+        with self._lock:
+            return len(self.hashes)
     
     def cleanup_expired(self, ttl_seconds: Optional[int] = None) -> int:
         """Remove hashes older than TTL."""
@@ -234,20 +248,21 @@ class FileStore(DeduplicationStore):
         
         current_time = time.time()
         cutoff_time = current_time - ttl_seconds
-        
-        expired = [h for h, ts in self.hashes.items() if ts < cutoff_time]
-        
-        for h in expired:
-            del self.hashes[h]
-        
-        if expired:
-            logger.info(f"Cleaned up {len(expired)} expired hashes (TTL={ttl_seconds}s)")
-            self.save()
+
+        with self._lock:
+            expired = [h for h, ts in self.hashes.items() if ts < cutoff_time]
+            
+            for h in expired:
+                del self.hashes[h]
+            
+            if expired:
+                logger.info(f"Cleaned up {len(expired)} expired hashes (TTL={ttl_seconds}s)")
+                self._save_locked()
         
         return len(expired)
     
-    def save(self) -> None:
-        """Save hashes to file."""
+    def _save_locked(self) -> None:
+        """Save hashes to file. Must be called with self._lock held."""
         try:
             self.file_path.parent.mkdir(parents=True, exist_ok=True)
             with open(self.file_path, 'w') as f:
@@ -255,13 +270,20 @@ class FileStore(DeduplicationStore):
             logger.debug(f"Saved {len(self.hashes)} hashes to {self.file_path}")
         except Exception as e:
             raise DeduplicationError(f"Failed to save hashes to {self.file_path}: {e}")
+
+    def save(self) -> None:
+        """Save hashes to file."""
+        with self._lock:
+            self._save_locked()
     
     def load(self) -> None:
         """Load hashes from file."""
         try:
             with open(self.file_path, 'r') as f:
-                self.hashes = json.load(f)
-            logger.info(f"Loaded {len(self.hashes)} hashes from {self.file_path}")
+                data = json.load(f)
+            with self._lock:
+                self.hashes = data
+            logger.info(f"Loaded {len(data)} hashes from {self.file_path}")
         except Exception as e:
             raise DeduplicationError(f"Failed to load hashes from {self.file_path}: {e}")
 
