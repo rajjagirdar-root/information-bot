@@ -32,7 +32,7 @@ from apscheduler.events import (
 from config.config import BotConfig, CollectorConfig, load_config
 from observability import get_logger, get_metrics_collector, get_health_checker
 from observability.health import HealthCheckResult, HealthStatus
-from collectors.dlq import InMemoryDLQ
+from collectors.dlq import get_dlq as _get_shared_dlq
 
 logger = get_logger(__name__, component="scheduler")
 
@@ -161,21 +161,15 @@ def _find_collector_class(module, collector_name: str):
     return candidates[0][1]
 
 
-# Module-level DLQ singleton (replaceable for testing)
-_dlq_instance: Optional[InMemoryDLQ] = None
-
-
-def _get_dlq() -> InMemoryDLQ:
-    global _dlq_instance
-    if _dlq_instance is None:
-        _dlq_instance = InMemoryDLQ()
-    return _dlq_instance
+def _get_dlq():
+    """Return the shared DLQ singleton from collectors.dlq."""
+    return _get_shared_dlq()
 
 
 def set_dlq(dlq) -> None:
-    """Replace the DLQ instance (useful for testing)."""
-    global _dlq_instance
-    _dlq_instance = dlq
+    """Replace the shared DLQ singleton (useful for testing)."""
+    from collectors.dlq import set_dlq as _set_shared_dlq
+    _set_shared_dlq(dlq)
 
 
 class BotScheduler:

@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from observability.health import get_health_checker, HealthStatus
 from observability.metrics import get_metrics_collector
 from observability.logger import get_logger
-from collectors.dlq import InMemoryDLQ, DeadLetterQueue
+from collectors.dlq import DeadLetterQueue, get_dlq as _get_shared_dlq, set_dlq as _set_shared_dlq
 
 
 # ---------------------------------------------------------------------------
@@ -98,28 +98,18 @@ def _load_api_key_from_env_or_config(config: Optional[Dict] = None) -> Optional[
 
 
 # ---------------------------------------------------------------------------
-# Module-level DLQ registry (tests can inject their own instance)
 # ---------------------------------------------------------------------------
-
-_dlq_instance: Optional[DeadLetterQueue] = None
-_dlq_lock = threading.Lock()
-
+# DLQ access — delegates to the shared singleton in collectors.dlq
+# ---------------------------------------------------------------------------
 
 def set_dlq(dlq: DeadLetterQueue) -> None:
     """Register the DLQ instance used by the API (e.g. for testing)."""
-    global _dlq_instance
-    with _dlq_lock:
-        _dlq_instance = dlq
+    _set_shared_dlq(dlq)
 
 
 def get_dlq() -> DeadLetterQueue:
-    """Return the registered DLQ instance, creating an InMemoryDLQ if none set."""
-    global _dlq_instance
-    if _dlq_instance is None:
-        with _dlq_lock:
-            if _dlq_instance is None:
-                _dlq_instance = InMemoryDLQ()
-    return _dlq_instance
+    """Return the shared DLQ singleton from collectors.dlq."""
+    return _get_shared_dlq()
 
 
 # ---------------------------------------------------------------------------

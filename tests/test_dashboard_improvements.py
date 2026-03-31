@@ -25,6 +25,10 @@ from dashboard.dispatcher_stub import (
     reset_dispatcher,
     _try_load_real_dispatcher,
 )
+from collectors.dispatcher import (
+    Dispatcher as RealDispatcher,
+    reset_dispatcher as reset_real_dispatcher,
+)
 from dashboard.state import (
     CollectorJobState,
     CollectorStatus,
@@ -71,18 +75,20 @@ def _make_metric(throughput=1.0, error_rate=0.0):
 class TestDispatcherFallback:
     def setup_method(self):
         reset_dispatcher()
+        reset_real_dispatcher()
 
     def teardown_method(self):
         reset_dispatcher()
+        reset_real_dispatcher()
 
     def test_fallback_to_stub_when_no_real_dispatcher(self):
         with patch.dict("sys.modules", {"collectors.dispatcher": None}):
             result = _try_load_real_dispatcher()
         assert result is None
 
-    def test_get_dispatcher_returns_stub_when_no_real(self):
+    def test_get_dispatcher_returns_real_when_available(self):
         dispatcher = get_dispatcher()
-        assert isinstance(dispatcher, DispatcherStub)
+        assert isinstance(dispatcher, RealDispatcher)
 
     def test_get_dispatcher_singleton(self):
         d1 = get_dispatcher()
@@ -111,6 +117,7 @@ class TestDispatcherFallback:
     def test_reset_dispatcher_clears_singleton(self):
         d1 = get_dispatcher()
         reset_dispatcher()
+        reset_real_dispatcher()
         d2 = get_dispatcher()
         assert d1 is not d2
 

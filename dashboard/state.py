@@ -319,25 +319,49 @@ class DashboardState:
     def _collect_jobs(self) -> List[CollectorJobState]:
         """Collect job states from dispatcher."""
         jobs = []
+        enum_status_map = {
+            JobStatus.IDLE: CollectorStatus.IDLE,
+            JobStatus.RUNNING: CollectorStatus.RUNNING,
+            JobStatus.QUEUED: CollectorStatus.QUEUED,
+            JobStatus.PAUSED: CollectorStatus.PAUSED,
+            JobStatus.FAILED: CollectorStatus.FAILED,
+            JobStatus.SUCCESS: CollectorStatus.SUCCESS,
+        }
+        str_status_map = {
+            "idle": CollectorStatus.IDLE,
+            "running": CollectorStatus.RUNNING,
+            "queued": CollectorStatus.QUEUED,
+            "paused": CollectorStatus.PAUSED,
+            "failed": CollectorStatus.FAILED,
+            "success": CollectorStatus.SUCCESS,
+        }
         for job in self._dispatcher.get_jobs():
-            status_map = {
-                JobStatus.IDLE: CollectorStatus.IDLE,
-                JobStatus.RUNNING: CollectorStatus.RUNNING,
-                JobStatus.QUEUED: CollectorStatus.QUEUED,
-                JobStatus.PAUSED: CollectorStatus.PAUSED,
-                JobStatus.FAILED: CollectorStatus.FAILED,
-                JobStatus.SUCCESS: CollectorStatus.SUCCESS,
-            }
-            jobs.append(CollectorJobState(
-                name=job.name,
-                status=status_map.get(job.status, CollectorStatus.IDLE),
-                last_run=job.last_run,
-                items_collected=job.items_collected,
-                error_count=job.error_count,
-                last_error=job.last_error,
-                run_count=job.run_count,
-                duration_ms=job.duration_ms,
-            ))
+            if isinstance(job, dict):
+                raw_status = job.get("status", "idle")
+                collector_status = str_status_map.get(raw_status, CollectorStatus.IDLE)
+                jobs.append(CollectorJobState(
+                    name=job["name"],
+                    status=collector_status,
+                    last_run=job.get("last_run"),
+                    items_collected=job.get("items_collected", 0),
+                    error_count=job.get("error_count", 0),
+                    last_error=job.get("last_error"),
+                    run_count=job.get("run_count", 0),
+                    duration_ms=job.get("duration_ms"),
+                ))
+            else:
+                raw_status = job.status
+                collector_status = enum_status_map.get(raw_status, CollectorStatus.IDLE)
+                jobs.append(CollectorJobState(
+                    name=job.name,
+                    status=collector_status,
+                    last_run=job.last_run,
+                    items_collected=job.items_collected,
+                    error_count=job.error_count,
+                    last_error=job.last_error,
+                    run_count=job.run_count,
+                    duration_ms=job.duration_ms,
+                ))
         return jobs
 
     def _collect_metrics(self) -> MetricSnapshot:
@@ -481,40 +505,36 @@ class DashboardState:
             return list(self._metrics_history)
 
     def start_collector(self, name: str) -> bool:
-        result = self._dispatcher.start_collector(name)
-        if result:
-            with self._lock:
-                self._stopped_collectors.discard(name)
-                self._paused_collectors.discard(name)
-            self._save_persistent_state()
-        return result
+        self._dispatcher.start_collector(name)
+        with self._lock:
+            self._stopped_collectors.discard(name)
+            self._paused_collectors.discard(name)
+        self._save_persistent_state()
+        return True
 
     def stop_collector(self, name: str) -> bool:
-        result = self._dispatcher.stop_collector(name)
-        if result:
-            with self._lock:
-                self._stopped_collectors.add(name)
-                self._paused_collectors.discard(name)
-            self._save_persistent_state()
-        return result
+        self._dispatcher.stop_collector(name)
+        with self._lock:
+            self._stopped_collectors.add(name)
+            self._paused_collectors.discard(name)
+        self._save_persistent_state()
+        return True
 
     def pause_collector(self, name: str) -> bool:
-        result = self._dispatcher.pause_collector(name)
-        if result:
-            with self._lock:
-                self._paused_collectors.add(name)
-                self._stopped_collectors.discard(name)
-            self._save_persistent_state()
-        return result
+        self._dispatcher.pause_collector(name)
+        with self._lock:
+            self._paused_collectors.add(name)
+            self._stopped_collectors.discard(name)
+        self._save_persistent_state()
+        return True
 
     def resume_collector(self, name: str) -> bool:
-        result = self._dispatcher.resume_collector(name)
-        if result:
-            with self._lock:
-                self._paused_collectors.discard(name)
-                self._stopped_collectors.discard(name)
-            self._save_persistent_state()
-        return result
+        self._dispatcher.resume_collector(name)
+        with self._lock:
+            self._paused_collectors.discard(name)
+            self._stopped_collectors.discard(name)
+        self._save_persistent_state()
+        return True
 
     def trigger_manual_run(self, name: str) -> bool:
         return self._dispatcher.trigger_manual_run(name)

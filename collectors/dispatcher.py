@@ -455,6 +455,9 @@ class Dispatcher:
         self._dlq = dlq or InMemoryDLQ()
         self._closed = False
 
+        # Per-collector run stats (populated by _dispatch_one)
+        self._job_stats: Dict[str, Dict[str, Any]] = {}
+
         # Register health check
         if health is not None:
             health.register_check("dispatcher", self._health_check_fn)
@@ -467,6 +470,47 @@ class Dispatcher:
                 "default_timeout": default_timeout,
             },
         )
+
+    # ------------------------------------------------------------------
+    # Per-collector job stats (for dashboard get_jobs())
+    # ------------------------------------------------------------------
+
+    def _record_dispatch_result(self, result: "DispatchResult") -> None:
+        """Update per-collector job stats from a DispatchResult."""
+        name = result.collector_name
+        with self._state_lock:
+            stats = self._job_stats.setdefault(name, {
+                "status": "idle",
+                "last_run": None,
+                "items_collected": 0,
+                "error_count": 0,
+                "last_error": None,
+                "run_count": 0,
+                "duration_ms": None,
+            })
+            stats["last_run"] = result.timestamp
+            stats["duration_ms"] = result.duration_ms
+            stats["run_count"] += 1
+            if result.status == "success":
+                stats["status"] = "success"
+                stats["items_collected"] += result.items_collected
+            else:
+                stats["status"] = "failed"
+                stats["error_count"] += 1
+                stats["last_error"] = result.error
+
+    def get_jobs(self) -> List[Dict[str, Any]]:
+        """Return per-collector job stats for dashboard consumption.
+
+        Each entry is a plain dict with keys: ``name``, ``status``,
+        ``last_run``, ``items_collected``, ``error_count``, ``last_error``,
+        ``run_count``, ``duration_ms``.
+        """
+        with self._state_lock:
+            return [
+                {"name": name, **stats}
+                for name, stats in self._job_stats.items()
+            ]
 
     # ------------------------------------------------------------------
     # Per-collector state helpers
@@ -763,6 +807,9 @@ class Dispatcher:
             *tasks, return_exceptions=False
         )
 
+        for r in results:
+            self._record_dispatch_result(r)
+
         successes = sum(1 for r in results if r.status == "success")
         self._metrics.counter("dispatcher_batch_runs_total").inc()
         self._metrics.gauge("dispatcher_last_batch_success_rate").set(
@@ -798,7 +845,9 @@ class Dispatcher:
             collector_name=collector.name,
             timeout=timeout or self._default_timeout,
         )
-        return await self._dispatch_one(job, loop, rate_limit_rps)
+        result = await self._dispatch_one(job, loop, rate_limit_rps)
+        self._record_dispatch_result(result)
+        return result
 
     def run_all_sync(
         self,
@@ -881,6 +930,47 @@ class Dispatcher:
     # ------------------------------------------------------------------
     # Observability
     # ------------------------------------------------------------------
+
+    def get_summary(self) -> Dict[str, Any]:
+        """Return a dashboard-compatible summary of dispatcher job statistics.
+
+        Keys match the ``DispatcherStub.get_summary()`` interface so that
+        ``DashboardState.get_dispatcher_summary()`` works with both.
+        """
+        jobs = self.get_jobs()
+        return {
+            "total": len(jobs),
+            "running": sum(1 for j in jobs if j.get("status") == "running"),
+            "queued": sum(1 for j in jobs if j.get("status") == "queued"),
+            "failed": sum(1 for j in jobs if j.get("status") == "failed"),
+            "paused": sum(1 for j in jobs if j.get("status") == "paused"),
+            "idle": sum(1 for j in jobs if j.get("status") == "idle"),
+            "total_items": sum(j.get("items_collected", 0) for j in jobs),
+            "total_errors": sum(j.get("error_count", 0) for j in jobs),
+        }
+
+    def start_collector(self, name: str) -> bool:
+        """No-op: the async Dispatcher does not manage collector lifecycles."""
+        return False
+
+    def stop_collector(self, name: str) -> bool:
+        """No-op: the async Dispatcher does not manage collector lifecycles."""
+        return False
+
+    def pause_collector(self, name: str) -> bool:
+        """No-op: the async Dispatcher does not manage collector lifecycles."""
+        return False
+
+    def resume_collector(self, name: str) -> bool:
+        """No-op: the async Dispatcher does not manage collector lifecycles."""
+        return False
+
+    def trigger_manual_run(self, name: str) -> bool:
+        """No-op: the async Dispatcher does not manage collector lifecycles."""
+        return False
+
+    def register_callback(self, callback: Callable) -> None:
+        """No-op: the async Dispatcher does not support lifecycle callbacks."""
 
     def get_stats(self) -> Dict[str, Any]:
         """Return a snapshot of dispatcher statistics."""
@@ -993,3 +1083,34 @@ class Dispatcher:
 
     def __exit__(self, *_: Any) -> None:
         self.close()
+
+
+# ---------------------------------------------------------------------------
+# Shared Dispatcher singleton factory
+# ---------------------------------------------------------------------------
+
+_dispatcher_instance: Optional["Dispatcher"] = None
+_dispatcher_lock = threading.Lock()
+
+
+def get_dispatcher() -> "Dispatcher":
+    """Return the shared Dispatcher singleton.
+
+    Creates a default ``Dispatcher`` on first call using the shared DLQ from
+    ``collectors.dlq.get_dlq()``.  Both ``dashboard/state.py`` and any other
+    consumer that needs the live dispatcher should call this function.
+    """
+    global _dispatcher_instance
+    if _dispatcher_instance is None:
+        with _dispatcher_lock:
+            if _dispatcher_instance is None:
+                from collectors.dlq import get_dlq
+                _dispatcher_instance = Dispatcher(dlq=get_dlq())
+    return _dispatcher_instance
+
+
+def reset_dispatcher() -> None:
+    """Reset the Dispatcher singleton (test helper)."""
+    global _dispatcher_instance
+    with _dispatcher_lock:
+        _dispatcher_instance = None
