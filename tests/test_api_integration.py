@@ -44,6 +44,9 @@ def _free_port() -> int:
 # Module-scoped server + client fixtures
 # ---------------------------------------------------------------------------
 
+_INTEGRATION_API_KEY = "integration-test-key"
+
+
 @pytest.fixture(scope="module")
 def live_server():
     """Start a real uvicorn server once for the whole module."""
@@ -55,10 +58,10 @@ def live_server():
         _scheduler_status.clear()
     _post_limiter._store.clear()
     _delete_dlq_limiter._store.clear()
-    set_api_key(None)
+    set_api_key(_INTEGRATION_API_KEY)
 
     port = _free_port()
-    server = APIServer(host="127.0.0.1", port=port)
+    server = APIServer(host="127.0.0.1", port=port, config={"api": {"api_key": _INTEGRATION_API_KEY}})
     server.start()
     started = server.wait_ready(timeout=10.0)
     assert started, f"Server did not start on port {port}"
@@ -70,8 +73,8 @@ def live_server():
 
 @pytest.fixture(scope="module")
 def http(live_server):
-    """httpx client pointed at the live server."""
-    with httpx.Client(base_url=live_server, timeout=10.0) as client:
+    """httpx client pointed at the live server, with the test API key."""
+    with httpx.Client(base_url=live_server, timeout=10.0, headers={"X-API-Key": _INTEGRATION_API_KEY}) as client:
         yield client
 
 
@@ -88,9 +91,9 @@ def reset_state_integration():
         _scheduler_status.clear()
     _post_limiter._store.clear()
     _delete_dlq_limiter._store.clear()
-    set_api_key(None)
+    set_api_key(_INTEGRATION_API_KEY)
     yield
-    set_api_key(None)
+    set_api_key(_INTEGRATION_API_KEY)
 
 
 # ---------------------------------------------------------------------------
@@ -268,23 +271,23 @@ class TestIntegrationDLQ:
 # ---------------------------------------------------------------------------
 
 class TestIntegrationAPIKeyAuth:
-    def test_no_key_allows_all(self, http):
-        assert http.get("/status").status_code == 200
-
-    def test_with_key_401_without_header(self, live_server):
-        set_api_key("live-test-key")
+    def test_auth_enforced_without_key_header(self, live_server):
+        """Auth is always on — requests without the key header return 401."""
         with httpx.Client(base_url=live_server, timeout=10.0) as c:
             resp = c.get("/status")
         assert resp.status_code == 401
 
-    def test_with_key_200_correct_header(self, live_server):
-        set_api_key("live-test-key")
+    def test_with_key_401_wrong_header(self, live_server):
         with httpx.Client(base_url=live_server, timeout=10.0) as c:
-            resp = c.get("/status", headers={"X-API-Key": "live-test-key"})
+            resp = c.get("/status", headers={"X-API-Key": "wrong-key"})
+        assert resp.status_code == 401
+
+    def test_with_key_200_correct_header(self, live_server):
+        with httpx.Client(base_url=live_server, timeout=10.0) as c:
+            resp = c.get("/status", headers={"X-API-Key": _INTEGRATION_API_KEY})
         assert resp.status_code == 200
 
     def test_health_bypasses_key(self, live_server):
-        set_api_key("live-test-key")
         with httpx.Client(base_url=live_server, timeout=10.0) as c:
             resp = c.get("/health")
         assert resp.status_code == 200

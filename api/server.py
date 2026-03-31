@@ -278,9 +278,20 @@ def create_app(config: Optional[Dict] = None) -> FastAPI:
     _delete_dlq_limiter.configure(max_calls=delete_dlq_max, window_seconds=delete_dlq_window)
 
     # ------------------------------------------------------------------
-    # Configure API key from config / env
+    # Configure API key from config / env — auth is ALWAYS on.
+    # If no key is supplied we auto-generate a random one and log it so
+    # that operators can discover it from the startup output.
     # ------------------------------------------------------------------
     resolved_key = _load_api_key_from_env_or_config(cfg)
+    if not resolved_key:
+        import secrets as _secrets
+        resolved_key = _secrets.token_hex(32)
+        _logger.warning(
+            "No API_KEY configured — a random key has been generated for this "
+            "session. Set the API_KEY environment variable (or api.api_key in "
+            "config.yaml) to use a stable key.",
+            extra={"generated_api_key": resolved_key},
+        )
     set_api_key(resolved_key)
 
     # ------------------------------------------------------------------

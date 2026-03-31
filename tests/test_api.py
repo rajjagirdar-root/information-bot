@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from api.server import (
     create_app,
+    get_api_key,
     set_dlq,
     set_api_key,
     register_collector,
@@ -54,10 +55,13 @@ def reset_state():
     set_api_key(None)
 
 
+_TEST_API_KEY = "test-api-key-fixture"
+
+
 @pytest.fixture()
 def client():
-    app = create_app()
-    with TestClient(app) as c:
+    app = create_app(config={"api": {"api_key": _TEST_API_KEY}})
+    with TestClient(app, headers={"X-API-Key": _TEST_API_KEY}) as c:
         yield c
 
 
@@ -458,10 +462,12 @@ class TestInputValidation:
 
 
 class TestAPIKeyAuth:
-    def test_no_key_configured_allows_all(self, client):
-        """When no API key is configured, all requests pass through."""
-        resp = client.get("/status")
-        assert resp.status_code == 200
+    def test_no_explicit_key_still_enforces_auth(self):
+        """When no API key is configured, a random key is auto-generated and auth is enforced."""
+        app = create_app()
+        with TestClient(app) as c:
+            resp = c.get("/status")
+            assert resp.status_code == 401
 
     def test_key_required_returns_401_without_header(self):
         app = create_app(config={"api": {"api_key": "secret-key"}})
@@ -507,10 +513,13 @@ class TestAPIKeyAuth:
 class TestConfigurableRateLimits:
     def test_post_limit_from_config(self):
         """Custom post limit from config: 2 calls, then 429."""
-        app = create_app(config={"api": {"rate_limit": {"post_max_calls": 2, "post_window_seconds": 60}}})
+        app = create_app(config={"api": {
+            "api_key": _TEST_API_KEY,
+            "rate_limit": {"post_max_calls": 2, "post_window_seconds": 60},
+        }})
         mock_cls = MagicMock(side_effect=RuntimeError("fail"))
         register_collector("rl_cfg", mock_cls)
-        with TestClient(app) as c:
+        with TestClient(app, headers={"X-API-Key": _TEST_API_KEY}) as c:
             statuses = [c.post("/collectors/rl_cfg/run").status_code for _ in range(4)]
         assert 429 in statuses
 
@@ -604,8 +613,8 @@ class TestOpenAPIDocs:
         assert "version" in schema["info"]
 
     def test_openapi_custom_title_from_config(self):
-        app = create_app(config={"api": {"title": "My Custom API"}})
-        with TestClient(app) as c:
+        app = create_app(config={"api": {"title": "My Custom API", "api_key": _TEST_API_KEY}})
+        with TestClient(app, headers={"X-API-Key": _TEST_API_KEY}) as c:
             schema = c.get("/openapi.json").json()
             assert schema["info"]["title"] == "My Custom API"
 

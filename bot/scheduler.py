@@ -35,6 +35,12 @@ from collectors.dlq import get_dlq as _get_shared_dlq
 
 logger = get_logger(__name__, component="scheduler")
 
+# ---------------------------------------------------------------------------
+# Collector allowlist — only these names may be dynamically loaded.
+# This prevents arbitrary __import__ / code-execution via user-controlled input.
+# ---------------------------------------------------------------------------
+_ALLOWED_COLLECTOR_MODULES: frozenset = frozenset({"github", "hn", "rss"})
+
 
 def _build_job_id(collector_name: str) -> str:
     return f"collector_{collector_name}"
@@ -65,7 +71,13 @@ def _run_collector_job(collector_name: str, timeout: int, db=None) -> None:
             )
 
     try:
-        module = importlib.import_module(f"collectors.{collector_name.lower()}")
+        module_key = collector_name.lower()
+        if module_key not in _ALLOWED_COLLECTOR_MODULES:
+            raise ImportError(
+                f"Collector '{collector_name}' is not in the allowlist "
+                f"{sorted(_ALLOWED_COLLECTOR_MODULES)}; refusing to import"
+            )
+        module = importlib.import_module(f"collectors.{module_key}")
         # Convention: class name matches module name, e.g. collectors.hn -> HackerNewsCollector
         # Try a few naming conventions
         cls = _find_collector_class(module, collector_name)

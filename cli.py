@@ -7,6 +7,7 @@ checkpoint recovery, and serving the HTTP API.
 """
 
 import argparse
+import importlib
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -14,6 +15,11 @@ from typing import Optional
 
 from storage import Database, CheckpointManager
 from storage.backfill import BackfillManager
+
+# Strict allowlist — only these collector module names may be dynamically
+# imported.  This prevents arbitrary __import__ / code-execution via
+# user-controlled collector_name values stored in the database.
+_ALLOWED_COLLECTORS: frozenset = frozenset({"hn", "rss", "github"})
 
 
 def parse_date(date_str: str) -> date:
@@ -76,16 +82,13 @@ def cmd_backfill_run(args):
             print(f"  Progress: {resume_info['items_processed']} items")
             print(f"  Current date: {resume_info['current_date']}")
     
-    # Import and run collector
-    _ALLOWED_COLLECTORS = {"hn", "rss", "github"}
+    # Import and run collector — allowlist enforced before any import
     try:
         collector_key = job['collector_name'].lower()
         if collector_key not in _ALLOWED_COLLECTORS:
             print(f"Error: unknown collector '{collector_key}'", file=sys.stderr)
             sys.exit(1)
-        # Dynamic import based on collector name
-        collector_module = __import__(f"collectors.{collector_key}",
-                                      fromlist=[job['collector_name']])
+        collector_module = importlib.import_module(f"collectors.{collector_key}")
         collector_class = getattr(collector_module, job['collector_name'])
         
         # Start the job
@@ -318,7 +321,8 @@ def cmd_serve(args):
     print("Press Ctrl+C to stop.")
 
     server = APIServer(host=host, port=port)
-    stop_event = __import__("threading").Event()
+    import threading
+    stop_event = threading.Event()
 
     def _handle_signal(signum, frame):
         print("\nShutting down API server...")
