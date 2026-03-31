@@ -7,7 +7,7 @@ Tests database initialization, CRUD operations, and thread safety.
 import pytest
 import tempfile
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from storage import Database
@@ -228,7 +228,7 @@ class TestTransactions:
         with db.transaction():
             run_id = db.execute(
                 "INSERT INTO runs (script_name, started_at, status) VALUES (?, ?, ?)",
-                ("TestCollector", datetime.utcnow().isoformat(), "running")
+                ("TestCollector", datetime.now(timezone.utc).isoformat(), "running")
             ).lastrowid
         
         # Verify committed
@@ -241,7 +241,7 @@ class TestTransactions:
             with db.transaction():
                 db.execute(
                     "INSERT INTO runs (script_name, started_at, status) VALUES (?, ?, ?)",
-                    ("TestCollector", datetime.utcnow().isoformat(), "running")
+                    ("TestCollector", datetime.now(timezone.utc).isoformat(), "running")
                 )
                 # Force an error
                 raise ValueError("Test error")
@@ -323,7 +323,7 @@ class TestIntegrityConstraints:
         with pytest.raises(IntegrityError):
             db.execute(
                 "INSERT INTO results (run_id, collected_at, data) VALUES (?, ?, ?)",
-                (99999, datetime.utcnow().isoformat(), "{}")
+                (99999, datetime.now(timezone.utc).isoformat(), "{}")
             )
             db.commit()
     
@@ -338,7 +338,7 @@ class TestIntegrityConstraints:
         
         db.execute(
             "INSERT INTO results (run_id, collected_at, data, item_hash) VALUES (?, ?, ?, ?)",
-            (run_id, datetime.utcnow().isoformat(), data, item_hash)
+            (run_id, datetime.now(timezone.utc).isoformat(), data, item_hash)
         )
         db.commit()
         
@@ -346,7 +346,7 @@ class TestIntegrityConstraints:
         with pytest.raises(IntegrityError):
             db.execute(
                 "INSERT INTO results (run_id, collected_at, data, item_hash) VALUES (?, ?, ?, ?)",
-                (run_id, datetime.utcnow().isoformat(), data, item_hash)
+                (run_id, datetime.now(timezone.utc).isoformat(), data, item_hash)
             )
             db.commit()
 

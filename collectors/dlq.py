@@ -39,7 +39,7 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field, is_dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -240,7 +240,7 @@ class InMemoryDLQ(DeadLetterQueue):
             data=data,
             reason=reason,
             error_type=error_type,
-            timestamp=datetime.utcnow().isoformat(),
+            timestamp=datetime.now(timezone.utc).isoformat(),
             source=source,
             metadata=metadata,
             max_retries=max_retries
@@ -308,7 +308,7 @@ class InMemoryDLQ(DeadLetterQueue):
         
             # Increment retry count
             item.retry_count += 1
-            item.last_retry = datetime.utcnow().isoformat()
+            item.last_retry = datetime.now(timezone.utc).isoformat()
 
         logger.info(
             f"Retrying DLQ item {item_id} (attempt {item.retry_count}/{item.max_retries})"
@@ -419,7 +419,7 @@ class FileDLQ(DeadLetterQueue):
             data=data,
             reason=reason,
             error_type=error_type,
-            timestamp=datetime.utcnow().isoformat(),
+            timestamp=datetime.now(timezone.utc).isoformat(),
             source=source,
             metadata=metadata,
             max_retries=max_retries
@@ -516,7 +516,7 @@ class FileDLQ(DeadLetterQueue):
         
         # Increment retry count
         item.retry_count += 1
-        item.last_retry = datetime.utcnow().isoformat()
+        item.last_retry = datetime.now(timezone.utc).isoformat()
         
         # Update file
         item_path = self._get_item_path(item_id)

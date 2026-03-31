@@ -7,7 +7,7 @@ Fetches and parses RSS/Atom feeds using feedparser.
 import io
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 import feedparser
@@ -24,7 +24,7 @@ class RSSItem:
     author: Optional[str]
     feed_title: str
     feed_url: str
-    fetched_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+    fetched_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class RSSCollector(BaseCollector):

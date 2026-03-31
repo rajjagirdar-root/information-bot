@@ -3,7 +3,7 @@ Tests for collectors/dlq.py — InMemoryDLQ and FileDLQ
 """
 import json
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -28,7 +28,7 @@ class TestDLQItem:
             data={"key": "value"},
             reason="something failed",
             error_type="ValueError",
-            timestamp=datetime.utcnow().isoformat(),
+            timestamp=datetime.now(timezone.utc).isoformat(),
         )
         defaults.update(kwargs)
         return DLQItem(**defaults)
@@ -181,7 +181,7 @@ class TestInMemoryDLQ:
         item_id_old = self.dlq.send({"old": True}, reason="err")
         # Manually set timestamp to 10 days ago
         self.dlq.items[item_id_old].timestamp = (
-            datetime.utcnow() - timedelta(days=10)
+            datetime.now(timezone.utc) - timedelta(days=10)
         ).isoformat()
 
         # Send new item
@@ -377,7 +377,7 @@ class TestFileDLQ:
         item_path = tmp_path / f"{item_id}.json"
         with open(item_path, 'r') as f:
             data = json.load(f)
-        data["timestamp"] = (datetime.utcnow() - timedelta(days=10)).isoformat()
+        data["timestamp"] = (datetime.now(timezone.utc) - timedelta(days=10)).isoformat()
         with open(item_path, 'w') as f:
             json.dump(data, f)
 

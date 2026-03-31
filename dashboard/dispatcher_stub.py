@@ -14,7 +14,7 @@ Public API (unchanged):
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional
 
@@ -79,7 +79,7 @@ class DispatcherStub:
             if job.status == JobStatus.RUNNING:
                 return False
             job.status = JobStatus.RUNNING
-            job.last_run = datetime.utcnow().isoformat() + "Z"
+            job.last_run = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
         self._notify_callbacks("start", name)
         return True
 
@@ -129,7 +129,7 @@ class DispatcherStub:
                 job.status = JobStatus.QUEUED
             else:
                 job.status = JobStatus.RUNNING
-                job.last_run = datetime.utcnow().isoformat() + "Z"
+                job.last_run = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
                 job.run_count += 1
         self._notify_callbacks("manual_run", name)
         return True
@@ -153,7 +153,7 @@ class DispatcherStub:
             if error:
                 job.error_count += 1
                 job.last_error = error
-            job.last_run = datetime.utcnow().isoformat() + "Z"
+            job.last_run = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
 
     def register_callback(self, callback: Callable) -> None:
         """Register a callback for job state changes."""

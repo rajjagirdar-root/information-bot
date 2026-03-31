@@ -7,7 +7,7 @@ Fetches top stories from Hacker News via the official Firebase API.
 import json
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 HN_API_BASE = "https://hacker-news.firebaseio.com/v0"
@@ -26,7 +26,7 @@ class HackerNewsStory:
     descendants: int
     time: int
     type: str
-    fetched_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+    fetched_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
     @property
     def hn_url(self) -> str:

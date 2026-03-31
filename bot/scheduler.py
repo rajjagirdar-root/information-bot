@@ -112,7 +112,6 @@ def _run_collector_job(collector_name: str, timeout: int) -> None:
                 "error": str(exc),
                 "duration_ms": round(duration_ms, 2),
             },
-            exc_info=True,
         )
         metrics.counter(
             "collector.runs.failed", labels={"collector": collector_name}

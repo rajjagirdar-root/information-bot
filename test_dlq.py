@@ -275,8 +275,8 @@ def test_clear_with_age_filter():
     item1 = dlq.get(id1)
     if item1:
         # Set timestamp to 2 days ago
-        from datetime import datetime, timedelta
-        old_time = datetime.utcnow() - timedelta(days=2)
+        from datetime import datetime, timedelta, timezone
+        old_time = datetime.now(timezone.utc) - timedelta(days=2)
         item1.timestamp = old_time.isoformat()
     
     # Wait a tiny bit and send new item

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, List, Optional
 from unittest.mock import MagicMock, patch
 
@@ -53,7 +53,7 @@ def _rss_item(
         "summary": None,
         "author": None,
         "feed_title": "Example Feed",
-        "fetched_at": datetime.utcnow().isoformat(),
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
     }
     base.update(kwargs)
     return base
@@ -90,8 +90,8 @@ def _github_issue(
         "title": title,
         "url": url,
         "state": state,
-        "created_at": datetime.utcnow().isoformat(),
-        "updated_at": datetime.utcnow().isoformat(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
         "author": "dev",
         "labels": [],
     }

@@ -9,7 +9,7 @@ import json
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -195,7 +195,7 @@ class Database:
             INSERT INTO runs (script_name, started_at, status, metadata)
             VALUES (?, ?, 'running', ?)
             """,
-            (script_name, datetime.utcnow().isoformat(),
+            (script_name, datetime.now(timezone.utc).isoformat(),
              json.dumps(metadata) if metadata else None)
         )
         self.commit()
@@ -208,13 +208,13 @@ class Database:
         checkpoint_id: Optional[int] = None
     ) -> None:
         """Update run status and end time."""
-        finished_at = datetime.utcnow().isoformat()
+        finished_at = datetime.now(timezone.utc).isoformat()
         
         # Calculate duration
         run = self.fetch_one("SELECT started_at FROM runs WHERE id = ?", (run_id,))
         if run:
             started = datetime.fromisoformat(run["started_at"])
-            duration_ms = int((datetime.utcnow() - started).total_seconds() * 1000)
+            duration_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
         else:
             duration_ms = None
         
@@ -254,7 +254,7 @@ class Database:
             
             params.append((
                 run_id,
-                datetime.utcnow().isoformat(),
+                datetime.now(timezone.utc).isoformat(),
                 item_json,
                 item_hash
             ))
@@ -301,7 +301,7 @@ class Database:
             INSERT INTO errors (run_id, error_at, error_type, error_message, traceback)
             VALUES (?, ?, ?, ?, ?)
             """,
-            (run_id, datetime.utcnow().isoformat(), error_type, error_message, traceback)
+            (run_id, datetime.now(timezone.utc).isoformat(), error_type, error_message, traceback)
         )
         self.commit()
         return cursor.lastrowid

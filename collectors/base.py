@@ -55,12 +55,15 @@ Output Format:
 """
 
 import json
+import logging
 import sys
 import traceback
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field, is_dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -232,7 +235,7 @@ class BaseCollector(ABC):
         Returns:
             CollectorResult object (also printed to stdout as JSON)
         """
-        timestamp = datetime.utcnow().isoformat()
+        timestamp = datetime.now(timezone.utc).isoformat()
         
         # Check idempotency cache
         if self.enable_idempotency:
@@ -333,10 +336,14 @@ class BaseCollector(ABC):
                     ) from e
                 
                 sleep_time = self.backoff_factor * (2 ** attempt)
-                print(
-                    f"Fetch attempt {attempt + 1}/{self.max_retries + 1} failed: {e}. "
-                    f"Retrying in {sleep_time:.2f}s...",
-                    file=sys.stderr
+                logger.warning(
+                    "Fetch attempt failed, retrying",
+                    extra={
+                        "attempt": attempt + 1,
+                        "max_attempts": self.max_retries + 1,
+                        "error": str(e),
+                        "retry_in_seconds": round(sleep_time, 2),
+                    },
                 )
                 
                 import time
