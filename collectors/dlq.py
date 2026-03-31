@@ -593,3 +593,32 @@ class FileDLQ(DeadLetterQueue):
             "source_counts": source_counts,
             "backend": f"file ({self.directory})"
         }
+
+
+# ---------------------------------------------------------------------------
+# Shared DLQ singleton factory
+# ---------------------------------------------------------------------------
+
+_dlq_instance: Optional[DeadLetterQueue] = None
+_dlq_lock = threading.Lock()
+
+
+def get_dlq() -> DeadLetterQueue:
+    """Return the shared DLQ singleton (InMemoryDLQ by default).
+
+    Both ``bot/scheduler.py`` and ``api/server.py`` call this function so that
+    all components operate on the same queue instance.
+    """
+    global _dlq_instance
+    if _dlq_instance is None:
+        with _dlq_lock:
+            if _dlq_instance is None:
+                _dlq_instance = InMemoryDLQ()
+    return _dlq_instance
+
+
+def set_dlq(dlq: DeadLetterQueue) -> None:
+    """Replace the shared DLQ singleton (useful for testing)."""
+    global _dlq_instance
+    with _dlq_lock:
+        _dlq_instance = dlq
