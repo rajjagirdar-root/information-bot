@@ -12,7 +12,7 @@ import os
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 import uvicorn
@@ -377,7 +377,7 @@ def create_app(config: Optional[Dict] = None) -> FastAPI:
         result = checker.liveness()
         return LivenessResponse(
             status=result.status.value,
-            timestamp=datetime.utcnow().isoformat() + "Z",
+            timestamp=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z",
             uptime_seconds=result.details.get("uptime_seconds", 0.0),
         )
 
@@ -463,7 +463,7 @@ def create_app(config: Optional[Dict] = None) -> FastAPI:
             )
 
         return StatusResponse(
-            timestamp=datetime.utcnow().isoformat() + "Z",
+            timestamp=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z",
             scheduler=scheduler,
             collectors=collector_infos,
         )
@@ -503,7 +503,7 @@ def create_app(config: Optional[Dict] = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=f"Collector '{name}' not found")
 
         collector_class = registry[name]["class"]
-        timestamp = datetime.utcnow().isoformat() + "Z"
+        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
 
         try:
             instance = collector_class()

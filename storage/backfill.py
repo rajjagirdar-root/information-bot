@@ -6,7 +6,7 @@ pagination, checkpointing, and concurrent job handling.
 """
 
 import json
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from .checkpoint import CheckpointManager
@@ -65,11 +65,11 @@ class BackfillManager:
         # Generate job_id if not provided
         if job_id is None:
             import uuid
-            timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+            timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
             unique_id = str(uuid.uuid4())[:8]
             job_id = f"backfill_{collector_name}_{start_date}_{end_date}_{timestamp}_{unique_id}"
         
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         
         try:
             # Create checkpoint for the backfill job
@@ -108,7 +108,7 @@ class BackfillManager:
     
     def start_backfill_job(self, job_id: str) -> None:
         """Mark backfill job as started."""
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         
         cursor = self.db.execute(
             """
@@ -163,7 +163,7 @@ class BackfillManager:
     
     def complete_backfill_job(self, job_id: str) -> None:
         """Mark backfill job as completed."""
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         
         self.db.execute(
             """
@@ -180,7 +180,7 @@ class BackfillManager:
     
     def fail_backfill_job(self, job_id: str, error: str) -> None:
         """Mark backfill job as failed."""
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         
         self.db.execute(
             """

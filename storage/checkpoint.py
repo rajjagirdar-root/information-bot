@@ -7,7 +7,7 @@ graceful recovery from interruptions, crashes, or intentional pauses.
 
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from .database import Database
@@ -54,7 +54,7 @@ class CheckpointManager:
         if job_id is None:
             job_id = self._generate_job_id(collector_name)
         
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         
         try:
             self.db.execute(
@@ -86,7 +86,7 @@ class CheckpointManager:
             status: Optional status update ('active', 'completed', 'failed')
             error: Optional error message to record
         """
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         
         # Build update query dynamically
         updates = ["updated_at = ?", "progress_data = ?"]
@@ -248,7 +248,7 @@ class CheckpointManager:
     @staticmethod
     def _generate_job_id(collector_name: str) -> str:
         """Generate unique job ID."""
-        timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         unique_id = str(uuid.uuid4())[:8]
         return f"{collector_name}_{timestamp}_{unique_id}"
 

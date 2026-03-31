@@ -13,7 +13,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Set
@@ -76,7 +76,7 @@ class HealthSnapshot:
     overall_status: str
     uptime_seconds: float
     checks: List[Dict[str, Any]] = field(default_factory=list)
-    timestamp: str = field(default_factory=lambda: datetime.utcnow().isoformat() + "Z")
+    timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z")
 
 
 @dataclass
@@ -182,7 +182,7 @@ class DashboardState:
                 data = {
                     "paused_collectors": sorted(self._paused_collectors),
                     "stopped_collectors": sorted(self._stopped_collectors),
-                    "saved_at": datetime.utcnow().isoformat() + "Z",
+                    "saved_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z",
                 }
             self._state_file.write_text(
                 json.dumps(data, indent=2), encoding="utf-8"
@@ -233,7 +233,7 @@ class DashboardState:
             }
 
         return {
-            "exported_at": datetime.utcnow().isoformat() + "Z",
+            "exported_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z",
             "collector_jobs": [
                 {
                     "name": j.name,
@@ -557,7 +557,7 @@ class _DashboardLogHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             entry = LogEntry(
-                timestamp=datetime.utcnow().strftime("%H:%M:%S"),
+                timestamp=datetime.now(timezone.utc).strftime("%H:%M:%S"),
                 level=record.levelname,
                 message=self.format(record)[:200],
                 logger=record.name,

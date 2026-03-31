@@ -195,8 +195,8 @@ class TestRunCollectorJobFunction:
                 return [{"id": i} for i in range(count)]
 
             def run(self_inner):
-                from datetime import datetime
-                ts = datetime.utcnow().isoformat()
+                from datetime import datetime, timezone
+                ts = datetime.now(timezone.utc).isoformat()
                 if status == "success":
                     return CollectorResult(
                         status="success",

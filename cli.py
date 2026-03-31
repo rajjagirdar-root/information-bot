@@ -77,9 +77,14 @@ def cmd_backfill_run(args):
             print(f"  Current date: {resume_info['current_date']}")
     
     # Import and run collector
+    _ALLOWED_COLLECTORS = {"hn", "rss", "github"}
     try:
+        collector_key = job['collector_name'].lower()
+        if collector_key not in _ALLOWED_COLLECTORS:
+            print(f"Error: unknown collector '{collector_key}'", file=sys.stderr)
+            sys.exit(1)
         # Dynamic import based on collector name
-        collector_module = __import__(f"collectors.{job['collector_name'].lower()}", 
+        collector_module = __import__(f"collectors.{collector_key}",
                                       fromlist=[job['collector_name']])
         collector_class = getattr(collector_module, job['collector_name'])
         

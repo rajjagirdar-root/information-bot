@@ -7,7 +7,7 @@ Checks database connectivity, collector availability, and system resources.
 
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Dict, List, Optional, Callable
 import threading
@@ -26,7 +26,7 @@ class HealthCheckResult:
     name: str
     status: HealthStatus
     message: str
-    timestamp: str = field(default_factory=lambda: datetime.utcnow().isoformat() + "Z")
+    timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z")
     duration_ms: Optional[float] = None
     details: Dict = field(default_factory=dict)
 
@@ -157,7 +157,7 @@ class HealthCheck:
         
         return SystemHealth(
             status=overall_status,
-            timestamp=datetime.utcnow().isoformat() + "Z",
+            timestamp=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z",
             uptime_seconds=time.time() - self.start_time,
             checks=results,
         )
