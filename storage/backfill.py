@@ -104,7 +104,7 @@ class BackfillManager:
             
             return job_id
         except Exception as e:
-            raise BackfillError(f"Failed to create backfill job: {e}")
+            raise BackfillError(f"Failed to create backfill job: {e}") from e
     
     def start_backfill_job(self, job_id: str) -> None:
         """Mark backfill job as started."""

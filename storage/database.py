@@ -71,7 +71,7 @@ class Database:
             conn.executescript(schema_sql)
             conn.commit()
         except sqlite3.Error as e:
-            raise DatabaseError(f"Failed to initialize schema: {e}")
+            raise DatabaseError(f"Failed to initialize schema: {e}") from e
     
     @contextmanager
     def transaction(self):
@@ -89,7 +89,7 @@ class Database:
             conn.commit()
         except Exception as e:
             conn.rollback()
-            raise DatabaseError(f"Transaction failed: {e}")
+            raise DatabaseError(f"Transaction failed: {e}") from e
     
     def execute(
         self,
@@ -112,9 +112,9 @@ class Database:
                 return conn.execute(query, params)
             return conn.execute(query)
         except sqlite3.IntegrityError as e:
-            raise IntegrityError(f"Integrity constraint violated: {e}")
+            raise IntegrityError(f"Integrity constraint violated: {e}") from e
         except sqlite3.Error as e:
-            raise DatabaseError(f"Query failed: {e}")
+            raise DatabaseError(f"Query failed: {e}") from e
     
     def executemany(
         self,
@@ -135,9 +135,9 @@ class Database:
         try:
             return conn.executemany(query, params_list)
         except sqlite3.IntegrityError as e:
-            raise IntegrityError(f"Integrity constraint violated: {e}")
+            raise IntegrityError(f"Integrity constraint violated: {e}") from e
         except sqlite3.Error as e:
-            raise DatabaseError(f"Batch query failed: {e}")
+            raise DatabaseError(f"Batch query failed: {e}") from e
     
     def fetch_one(
         self,

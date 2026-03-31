@@ -101,7 +101,7 @@ class SchemaValidator:
                 Draft7Validator.check_schema(schema)
                 self.validator = Draft7Validator(schema)
             except Exception as e:
-                raise ValidationError(f"Invalid JSON schema definition: {e}")
+                raise ValidationError(f"Invalid JSON schema definition: {e}") from e
         else:
             self.validator = None
             logger.warning(

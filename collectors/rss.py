@@ -170,7 +170,7 @@ class RSSCollector(BaseCollector):
         except Exception as e:
             if isinstance(e, ParseError):
                 raise
-            raise ParseError(f"Failed to parse RSS feed data: {e}")
+            raise ParseError(f"Failed to parse RSS feed data: {e}") from e
 
 
 if __name__ == "__main__":
