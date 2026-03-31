@@ -41,12 +41,12 @@ def _build_job_id(collector_name: str) -> str:
     return f"collector_{collector_name}"
 
 
-def _run_collector_job(collector_name: str, timeout: int) -> None:
+def _run_collector_job(collector_name: str, timeout: int, db=None) -> None:
     """
     Wrapper executed by APScheduler for each scheduled collector run.
 
     Dynamically imports the collector module, instantiates and runs it,
-    records metrics, and sends failures to the DLQ.
+    records metrics, persists results to the database, and sends failures to the DLQ.
     """
     metrics = get_metrics_collector()
     dlq = _get_dlq()
@@ -54,6 +54,16 @@ def _run_collector_job(collector_name: str, timeout: int) -> None:
 
     logger.info("Starting scheduled run", extra={"collector": collector_name})
     metrics.counter("collector.runs.started", labels={"collector": collector_name}).inc()
+
+    run_id = None
+    if db is not None:
+        try:
+            run_id = db.create_run(collector_name)
+        except Exception as exc:
+            logger.warning(
+                "Failed to create run record in database",
+                extra={"collector": collector_name, "error": str(exc)},
+            )
 
     try:
         module = importlib.import_module(f"collectors.{collector_name.lower()}")
@@ -82,6 +92,17 @@ def _run_collector_job(collector_name: str, timeout: int) -> None:
                 "collector.runs.success", labels={"collector": collector_name}
             ).inc()
             metrics.histogram("collector.duration_ms", labels={"collector": collector_name}).observe(duration_ms)
+
+            if db is not None and run_id is not None:
+                try:
+                    if result.data:
+                        db.insert_results(run_id, result.data)
+                    db.update_run_status(run_id, "success")
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to persist collector results to database",
+                        extra={"collector": collector_name, "error": str(exc)},
+                    )
         else:
             error_msg = result.error or "Unknown error"
             logger.warning(
@@ -96,6 +117,17 @@ def _run_collector_job(collector_name: str, timeout: int) -> None:
             metrics.counter(
                 "collector.runs.failed", labels={"collector": collector_name}
             ).inc()
+
+            if db is not None and run_id is not None:
+                try:
+                    db.insert_error(run_id, "CollectorError", error_msg)
+                    db.update_run_status(run_id, "failure")
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to persist collector error to database",
+                        extra={"collector": collector_name, "error": str(exc)},
+                    )
+
             dlq.send(
                 {"collector": collector_name, "status": result.status},
                 reason=error_msg,
@@ -116,6 +148,17 @@ def _run_collector_job(collector_name: str, timeout: int) -> None:
         metrics.counter(
             "collector.runs.failed", labels={"collector": collector_name}
         ).inc()
+
+        if db is not None and run_id is not None:
+            try:
+                db.insert_error(run_id, type(exc).__name__, str(exc))
+                db.update_run_status(run_id, "failure")
+            except Exception as db_exc:
+                logger.warning(
+                    "Failed to persist exception to database",
+                    extra={"collector": collector_name, "error": str(db_exc)},
+                )
+
         dlq.send(
             {"collector": collector_name},
             reason=str(exc),
@@ -184,16 +227,20 @@ class BotScheduler:
         scheduler.stop()
     """
 
-    def __init__(self, config_path: Optional[str] = None, config: Optional[BotConfig] = None):
+    def __init__(self, config_path: Optional[str] = None, config: Optional[BotConfig] = None, db=None):
         """
         Args:
             config_path: Path to config.yaml. Uses default search if None.
             config: Pre-built BotConfig. Takes precedence over config_path.
+            db: Database instance for persisting collector results. If None,
+                results are logged but not stored.
         """
         if config is not None:
             self._config = config
         else:
             self._config = load_config(config_path)
+
+        self._db = db
 
         jobstores = {"default": MemoryJobStore()}
         executors = {"default": ThreadPoolExecutor(max_workers=4)}
@@ -267,7 +314,7 @@ class BotScheduler:
             trigger=trigger,
             id=_build_job_id(name),
             name=f"collect:{name}",
-            args=[name, cfg.timeout],
+            args=[name, cfg.timeout, self._db],
             replace_existing=True,
         )
         self._registered_collectors[name] = cfg
@@ -301,7 +348,7 @@ class BotScheduler:
             )
 
         logger.info("Manual trigger", extra={"collector": collector_name})
-        _run_collector_job(collector_name, cfg.timeout)
+        _run_collector_job(collector_name, cfg.timeout, self._db)
 
     # ------------------------------------------------------------------
     # Status

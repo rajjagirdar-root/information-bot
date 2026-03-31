@@ -168,7 +168,7 @@ def main():
     from bot.scheduler import BotScheduler
     from api.server import APIServer
 
-    scheduler = BotScheduler()
+    scheduler = BotScheduler(db=_db)
     api_server = APIServer(host="0.0.0.0", port=API_PORT)
 
     try:
