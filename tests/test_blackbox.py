@@ -40,6 +40,8 @@ _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PYTHON = sys.executable
 _CLI = os.path.join(_PROJECT_ROOT, "cli.py")
 
+_TEST_BLACKBOX_KEY = "test-blackbox-key"
+
 
 def _free_port() -> int:
     """Return an ephemeral localhost port that is not currently bound."""
@@ -83,7 +85,7 @@ class TestAPIBlackbox:
     def server_url(self) -> Generator[str, None, None]:
         """Start a real API server in a subprocess; yield its base URL."""
         port = _free_port()
-        env = {**os.environ, "PYTHONPATH": _PROJECT_ROOT}
+        env = {**os.environ, "PYTHONPATH": _PROJECT_ROOT, "API_KEY": _TEST_BLACKBOX_KEY}
         proc = subprocess.Popen(
             [_PYTHON, _CLI, "serve", "--host", "127.0.0.1", "--port", str(port)],
             stdout=subprocess.PIPE,
@@ -105,7 +107,11 @@ class TestAPIBlackbox:
 
     @pytest.fixture(scope="class")
     def http(self, server_url: str) -> Generator[httpx.Client, None, None]:
-        with httpx.Client(base_url=server_url, timeout=10.0) as client:
+        with httpx.Client(
+            base_url=server_url,
+            timeout=10.0,
+            headers={"X-API-Key": _TEST_BLACKBOX_KEY},
+        ) as client:
             yield client
 
     # -----------------------------------------------------------------------
@@ -561,7 +567,7 @@ class TestEndToEndPipeline:
     @pytest.fixture(scope="class")
     def base_url(self) -> Generator[str, None, None]:
         port = _free_port()
-        env = {**os.environ, "PYTHONPATH": _PROJECT_ROOT}
+        env = {**os.environ, "PYTHONPATH": _PROJECT_ROOT, "API_KEY": _TEST_BLACKBOX_KEY}
         proc = subprocess.Popen(
             [_PYTHON, _CLI, "serve", "--host", "127.0.0.1", "--port", str(port)],
             stdout=subprocess.PIPE,
@@ -583,7 +589,11 @@ class TestEndToEndPipeline:
 
     @pytest.fixture(scope="class")
     def client(self, base_url: str) -> Generator[httpx.Client, None, None]:
-        with httpx.Client(base_url=base_url, timeout=10.0) as c:
+        with httpx.Client(
+            base_url=base_url,
+            timeout=10.0,
+            headers={"X-API-Key": _TEST_BLACKBOX_KEY},
+        ) as c:
             yield c
 
     def test_pipeline_health_check_passes(self, client: httpx.Client) -> None:
@@ -737,7 +747,7 @@ def _start_server(port: int, env: dict = None) -> subprocess.Popen:
 @pytest.fixture(scope="session")
 def legacy_server_url():
     port = _find_free_port()
-    proc = _start_server(port)
+    proc = _start_server(port, env={"API_KEY": _TEST_BLACKBOX_KEY})
     base_url = f"http://127.0.0.1:{port}"
     try:
         _wait_for_server(base_url)
@@ -748,6 +758,13 @@ def legacy_server_url():
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+@pytest.fixture(scope="session")
+def legacy_session(legacy_server_url):
+    session = requests.Session()
+    session.headers.update({"X-API-Key": _TEST_BLACKBOX_KEY})
+    yield session
 
 
 # ---------------------------------------------------------------------------
@@ -778,22 +795,22 @@ def legacy_auth_server_url():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.blackbox
-def test_legacy_health_returns_200(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/health")
+def test_legacy_health_returns_200(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/health")
     assert r.status_code == 200
 
 
 @pytest.mark.blackbox
-def test_legacy_health_returns_json_with_status_field(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/health")
+def test_legacy_health_returns_json_with_status_field(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/health")
     assert r.status_code == 200
     body = r.json()
     assert "status" in body
 
 
 @pytest.mark.blackbox
-def test_legacy_health_content_type_is_json(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/health")
+def test_legacy_health_content_type_is_json(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/health")
     assert "application/json" in r.headers.get("Content-Type", "")
 
 
@@ -802,14 +819,14 @@ def test_legacy_health_content_type_is_json(legacy_server_url):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.blackbox
-def test_legacy_ready_responds(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/ready")
+def test_legacy_ready_responds(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/ready")
     assert r.status_code in (200, 503)
 
 
 @pytest.mark.blackbox
-def test_legacy_ready_returns_json(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/ready")
+def test_legacy_ready_returns_json(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/ready")
     assert r.status_code in (200, 503)
     body = r.json()
     assert isinstance(body, dict)
@@ -820,20 +837,20 @@ def test_legacy_ready_returns_json(legacy_server_url):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.blackbox
-def test_legacy_metrics_returns_200(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/metrics")
+def test_legacy_metrics_returns_200(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/metrics")
     assert r.status_code == 200
 
 
 @pytest.mark.blackbox
-def test_legacy_metrics_content_type_is_text_plain(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/metrics")
+def test_legacy_metrics_content_type_is_text_plain(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/metrics")
     assert "text/plain" in r.headers.get("Content-Type", "")
 
 
 @pytest.mark.blackbox
-def test_legacy_metrics_body_is_prometheus_format_or_empty(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/metrics")
+def test_legacy_metrics_body_is_prometheus_format_or_empty(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/metrics")
     text = r.text
     if not text.strip():
         return
@@ -849,14 +866,14 @@ def test_legacy_metrics_body_is_prometheus_format_or_empty(legacy_server_url):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.blackbox
-def test_legacy_metrics_json_returns_200(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/metrics/json")
+def test_legacy_metrics_json_returns_200(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/metrics/json")
     assert r.status_code == 200
 
 
 @pytest.mark.blackbox
-def test_legacy_metrics_json_has_required_keys(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/metrics/json")
+def test_legacy_metrics_json_has_required_keys(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/metrics/json")
     body = r.json()
     assert "counters" in body
     assert "gauges" in body
@@ -868,14 +885,14 @@ def test_legacy_metrics_json_has_required_keys(legacy_server_url):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.blackbox
-def test_legacy_status_returns_200(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/status")
+def test_legacy_status_returns_200(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/status")
     assert r.status_code == 200
 
 
 @pytest.mark.blackbox
-def test_legacy_status_returns_json(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/status")
+def test_legacy_status_returns_json(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/status")
     body = r.json()
     assert isinstance(body, dict)
 
@@ -885,14 +902,14 @@ def test_legacy_status_returns_json(legacy_server_url):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.blackbox
-def test_legacy_collectors_returns_200(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/collectors")
+def test_legacy_collectors_returns_200(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/collectors")
     assert r.status_code == 200
 
 
 @pytest.mark.blackbox
-def test_legacy_collectors_returns_json(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/collectors")
+def test_legacy_collectors_returns_json(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/collectors")
     body = r.json()
     assert isinstance(body, (list, dict))
 
@@ -902,41 +919,41 @@ def test_legacy_collectors_returns_json(legacy_server_url):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.blackbox
-def test_legacy_run_valid_collector_hn_returns_200_or_202(legacy_server_url):
-    r = requests.post(f"{legacy_server_url}/collectors/hn/run")
+def test_legacy_run_valid_collector_hn_returns_200_or_202(legacy_server_url, legacy_session):
+    r = legacy_session.post(f"{legacy_server_url}/collectors/hn/run")
     assert r.status_code in (200, 202, 404), (
         f"Expected 200, 202, or 404 (not registered), got {r.status_code}"
     )
 
 
 @pytest.mark.blackbox
-def test_legacy_run_collector_with_path_traversal_returns_422_or_400(legacy_server_url):
-    r = requests.post(f"{legacy_server_url}/collectors/../../etc/run")
+def test_legacy_run_collector_with_path_traversal_returns_422_or_400(legacy_server_url, legacy_session):
+    r = legacy_session.post(f"{legacy_server_url}/collectors/../../etc/run")
     assert r.status_code in (400, 404, 422), (
         f"Expected 400/404/422 for path traversal, got {r.status_code}"
     )
 
 
 @pytest.mark.blackbox
-def test_legacy_run_collector_with_shell_metacharacters_returns_422_or_400(legacy_server_url):
-    r = requests.post(f"{legacy_server_url}/collectors/foo;bar/run")
+def test_legacy_run_collector_with_shell_metacharacters_returns_422_or_400(legacy_server_url, legacy_session):
+    r = legacy_session.post(f"{legacy_server_url}/collectors/foo;bar/run")
     assert r.status_code in (400, 404, 422), (
         f"Expected 400/404/422 for shell metacharacters, got {r.status_code}"
     )
 
 
 @pytest.mark.blackbox
-def test_legacy_run_collector_with_dollar_sign_returns_422_or_400(legacy_server_url):
-    r = requests.post(f"{legacy_server_url}/collectors/$PATH/run")
+def test_legacy_run_collector_with_dollar_sign_returns_422_or_400(legacy_server_url, legacy_session):
+    r = legacy_session.post(f"{legacy_server_url}/collectors/$PATH/run")
     assert r.status_code in (400, 404, 422), (
         f"Expected 400/404/422 for shell metacharacter '$', got {r.status_code}"
     )
 
 
 @pytest.mark.blackbox
-def test_legacy_run_collector_rate_limiting_returns_429_after_excess_requests(legacy_server_url):
+def test_legacy_run_collector_rate_limiting_returns_429_after_excess_requests(legacy_server_url, legacy_session):
     responses = [
-        requests.post(f"{legacy_server_url}/collectors/hn/run", timeout=5)
+        legacy_session.post(f"{legacy_server_url}/collectors/hn/run", timeout=5)
         for _ in range(12)
     ]
     status_codes = [r.status_code for r in responses]
@@ -950,27 +967,27 @@ def test_legacy_run_collector_rate_limiting_returns_429_after_excess_requests(le
 # ---------------------------------------------------------------------------
 
 @pytest.mark.blackbox
-def test_legacy_dlq_get_returns_200(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/dlq")
+def test_legacy_dlq_get_returns_200(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/dlq")
     assert r.status_code == 200
 
 
 @pytest.mark.blackbox
-def test_legacy_dlq_get_returns_json(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/dlq")
+def test_legacy_dlq_get_returns_json(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/dlq")
     body = r.json()
     assert isinstance(body, dict)
 
 
 @pytest.mark.blackbox
-def test_legacy_dlq_delete_returns_200(legacy_server_url):
-    r = requests.delete(f"{legacy_server_url}/dlq")
+def test_legacy_dlq_delete_returns_200(legacy_server_url, legacy_session):
+    r = legacy_session.delete(f"{legacy_server_url}/dlq")
     assert r.status_code == 200
 
 
 @pytest.mark.blackbox
-def test_legacy_dlq_retry_nonexistent_id_returns_404_or_422(legacy_server_url):
-    r = requests.post(f"{legacy_server_url}/dlq/nonexistent-id-12345/retry")
+def test_legacy_dlq_retry_nonexistent_id_returns_404_or_422(legacy_server_url, legacy_session):
+    r = legacy_session.post(f"{legacy_server_url}/dlq/nonexistent-id-12345/retry")
     assert r.status_code in (404, 422, 429), (
         f"Expected 404, 422, or 429 (rate limited) for nonexistent DLQ item, got {r.status_code}"
     )
@@ -981,14 +998,14 @@ def test_legacy_dlq_retry_nonexistent_id_returns_404_or_422(legacy_server_url):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.blackbox
-def test_legacy_docs_returns_200(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/docs")
+def test_legacy_docs_returns_200(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/docs")
     assert r.status_code == 200
 
 
 @pytest.mark.blackbox
-def test_legacy_docs_content_type_is_html(legacy_server_url):
-    r = requests.get(f"{legacy_server_url}/docs")
+def test_legacy_docs_content_type_is_html(legacy_server_url, legacy_session):
+    r = legacy_session.get(f"{legacy_server_url}/docs")
     assert "text/html" in r.headers.get("Content-Type", "")
 
 
