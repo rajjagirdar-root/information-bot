@@ -20,6 +20,7 @@ from api.server import (
     register_collector,
     set_scheduler_status,
     set_api_key,
+    set_auth_required,
     _collector_registry,
     _scheduler_status,
     _registry_lock,
@@ -57,6 +58,8 @@ def live_server():
     _delete_dlq_limiter._store.clear()
     set_api_key(None)
 
+    set_auth_required(False)
+
     port = _free_port()
     server = APIServer(host="127.0.0.1", port=port)
     server.start()
@@ -89,8 +92,10 @@ def reset_state_integration():
     _post_limiter._store.clear()
     _delete_dlq_limiter._store.clear()
     set_api_key(None)
+    set_auth_required(False)
     yield
     set_api_key(None)
+    set_auth_required(True)
 
 
 # ---------------------------------------------------------------------------
@@ -273,18 +278,21 @@ class TestIntegrationAPIKeyAuth:
 
     def test_with_key_401_without_header(self, live_server):
         set_api_key("live-test-key")
+        set_auth_required(True)
         with httpx.Client(base_url=live_server, timeout=10.0) as c:
             resp = c.get("/status")
         assert resp.status_code == 401
 
     def test_with_key_200_correct_header(self, live_server):
         set_api_key("live-test-key")
+        set_auth_required(True)
         with httpx.Client(base_url=live_server, timeout=10.0) as c:
             resp = c.get("/status", headers={"X-API-Key": "live-test-key"})
         assert resp.status_code == 200
 
     def test_health_bypasses_key(self, live_server):
         set_api_key("live-test-key")
+        set_auth_required(True)
         with httpx.Client(base_url=live_server, timeout=10.0) as c:
             resp = c.get("/health")
         assert resp.status_code == 200
