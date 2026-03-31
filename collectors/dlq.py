@@ -34,6 +34,7 @@ Example Usage:
 
 import json
 import logging
+import os
 import threading
 import time
 import uuid
@@ -604,16 +605,26 @@ _dlq_lock = threading.Lock()
 
 
 def get_dlq() -> DeadLetterQueue:
-    """Return the shared DLQ singleton (InMemoryDLQ by default).
+    """Return the shared DLQ singleton.
 
     Both ``bot/scheduler.py`` and ``api/server.py`` call this function so that
     all components operate on the same queue instance.
+
+    If the ``DLQ_DIR`` environment variable is set, a ``FileDLQ`` backed by
+    that directory is used (items survive restarts).  Otherwise an
+    ``InMemoryDLQ`` is used.
     """
     global _dlq_instance
     if _dlq_instance is None:
         with _dlq_lock:
             if _dlq_instance is None:
-                _dlq_instance = InMemoryDLQ()
+                dlq_dir = os.environ.get("DLQ_DIR", "")
+                if dlq_dir:
+                    _dlq_instance = FileDLQ(directory=dlq_dir)
+                    logger.info(f"Shared DLQ initialised: FileDLQ at {dlq_dir}")
+                else:
+                    _dlq_instance = InMemoryDLQ()
+                    logger.info("Shared DLQ initialised: InMemoryDLQ")
     return _dlq_instance
 
 
