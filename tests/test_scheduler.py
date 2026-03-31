@@ -149,7 +149,7 @@ class TestRunCollector:
     def test_run_unknown_collector_raises(self):
         config = _make_config()
         scheduler = BotScheduler(config=config)
-        with pytest.raises(ValueError, match="not found in configuration"):
+        with pytest.raises(ValueError):
             scheduler.run_collector("nonexistent_collector")
 
     def test_run_collector_calls_job_function(self):
@@ -246,7 +246,7 @@ class TestRunCollectorJobFunction:
 
         with patch("importlib.import_module", side_effect=ImportError("no module")):
             with pytest.raises(ImportError):
-                _run_collector_job("nonexistent", 10)
+                _run_collector_job("hn", 10)
 
         assert dlq.size() == 1
         items = dlq.list_items()

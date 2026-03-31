@@ -3,6 +3,12 @@
 # This file configures the scheduler, collectors, database, and logging.
 # Copy and edit this file to customize your deployment.
 
+# API configuration
+# auth_required defaults to true; set to false only for local/dev environments.
+# Supply an API key via the API_KEY environment variable or api.api_key below.
+api:
+  auth_required: true   # Set to false to disable authentication (not recommended for production)
+
 # Database configuration
 database:
   path: data/information_bot.db

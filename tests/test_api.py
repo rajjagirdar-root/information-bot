@@ -14,6 +14,7 @@ from api.server import (
     create_app,
     set_dlq,
     set_api_key,
+    set_auth_required,
     register_collector,
     set_scheduler_status,
     get_dlq,
@@ -47,16 +48,18 @@ def reset_state():
     # Reset rate limiters
     _post_limiter._store.clear()
     _delete_dlq_limiter._store.clear()
-    # Clear any API key
+    # Clear any API key and disable auth for these tests
     set_api_key(None)
+    set_auth_required(False)
     yield
     # Restore after test
     set_api_key(None)
+    set_auth_required(True)
 
 
 @pytest.fixture()
 def client():
-    app = create_app()
+    app = create_app({"api": {"auth_required": False}})
     with TestClient(app) as c:
         yield c
 
@@ -604,7 +607,7 @@ class TestOpenAPIDocs:
         assert "version" in schema["info"]
 
     def test_openapi_custom_title_from_config(self):
-        app = create_app(config={"api": {"title": "My Custom API"}})
+        app = create_app(config={"api": {"title": "My Custom API", "auth_required": False}})
         with TestClient(app) as c:
             schema = c.get("/openapi.json").json()
             assert schema["info"]["title"] == "My Custom API"

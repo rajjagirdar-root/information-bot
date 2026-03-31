@@ -35,6 +35,11 @@ from collectors.dlq import get_dlq as _get_shared_dlq
 
 logger = get_logger(__name__, component="scheduler")
 
+# Allowlist of permitted collector module names.  Any collector_name that is
+# not in this set will be rejected before a dynamic import is attempted,
+# preventing arbitrary module injection via config or the manual-trigger API.
+_ALLOWED_COLLECTOR_MODULES: frozenset = frozenset({"hn", "rss", "github"})
+
 
 def _build_job_id(collector_name: str) -> str:
     return f"collector_{collector_name}"
@@ -65,7 +70,13 @@ def _run_collector_job(collector_name: str, timeout: int, db=None) -> None:
             )
 
     try:
-        module = importlib.import_module(f"collectors.{collector_name.lower()}")
+        normalized = collector_name.lower()
+        if normalized not in _ALLOWED_COLLECTOR_MODULES:
+            raise ValueError(
+                f"Collector '{collector_name}' is not in the allowed collector modules list: "
+                f"{sorted(_ALLOWED_COLLECTOR_MODULES)}"
+            )
+        module = importlib.import_module(f"collectors.{normalized}")
         # Convention: class name matches module name, e.g. collectors.hn -> HackerNewsCollector
         # Try a few naming conventions
         cls = _find_collector_class(module, collector_name)
@@ -339,6 +350,11 @@ class BotScheduler:
         Raises:
             ValueError: If the collector is not found in config.
         """
+        if collector_name.lower() not in _ALLOWED_COLLECTOR_MODULES:
+            raise ValueError(
+                f"Collector '{collector_name}' is not in the allowed collector modules list: "
+                f"{sorted(_ALLOWED_COLLECTOR_MODULES)}"
+            )
         cfg = self._config.collectors.get(collector_name)
         if cfg is None:
             raise ValueError(

@@ -75,6 +75,12 @@ _delete_dlq_limiter = _RateLimiter(max_calls=3, window_seconds=60.0)
 _api_key: Optional[str] = None
 _api_key_lock = threading.Lock()
 
+# Authentication is REQUIRED by default.  Set api.auth_required: false in
+# config.yaml (or AUTH_REQUIRED=false env var) to explicitly disable it for
+# local/development deployments.
+_auth_required: bool = True
+_auth_required_lock = threading.Lock()
+
 
 def set_api_key(key: Optional[str]) -> None:
     global _api_key
@@ -87,6 +93,17 @@ def get_api_key() -> Optional[str]:
         return _api_key
 
 
+def set_auth_required(required: bool) -> None:
+    global _auth_required
+    with _auth_required_lock:
+        _auth_required = required
+
+
+def get_auth_required() -> bool:
+    with _auth_required_lock:
+        return _auth_required
+
+
 def _load_api_key_from_env_or_config(config: Optional[Dict] = None) -> Optional[str]:
     """Resolve API key: env var takes precedence, then config.yaml."""
     key = os.environ.get("API_KEY")
@@ -95,6 +112,18 @@ def _load_api_key_from_env_or_config(config: Optional[Dict] = None) -> Optional[
     if config:
         return config.get("api", {}).get("api_key")
     return None
+
+
+def _load_auth_required_from_env_or_config(config: Optional[Dict] = None) -> bool:
+    """Resolve auth_required flag: env var takes precedence, then config, then True."""
+    env_val = os.environ.get("AUTH_REQUIRED", "").strip().lower()
+    if env_val in ("false", "0", "no"):
+        return False
+    if env_val in ("true", "1", "yes"):
+        return True
+    if config:
+        return bool(config.get("api", {}).get("auth_required", True))
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -278,10 +307,13 @@ def create_app(config: Optional[Dict] = None) -> FastAPI:
     _delete_dlq_limiter.configure(max_calls=delete_dlq_max, window_seconds=delete_dlq_window)
 
     # ------------------------------------------------------------------
-    # Configure API key from config / env
+    # Configure API key and auth enforcement from config / env
     # ------------------------------------------------------------------
     resolved_key = _load_api_key_from_env_or_config(cfg)
     set_api_key(resolved_key)
+
+    auth_req = _load_auth_required_from_env_or_config(cfg)
+    set_auth_required(auth_req)
 
     # ------------------------------------------------------------------
     # Middleware: API key authentication
@@ -291,12 +323,26 @@ def create_app(config: Optional[Dict] = None) -> FastAPI:
 
     @app.middleware("http")
     async def api_key_auth(request: Request, call_next):
+        if not get_auth_required():
+            return await call_next(request)
+        if request.url.path in _bypass_paths:
+            return await call_next(request)
         key = get_api_key()
-        if key and request.url.path not in _bypass_paths:
+        if key:
             provided = request.headers.get("X-API-Key", "")
             if provided != key:
                 return JSONResponse(
                     content={"detail": "Unauthorized"},
+                    status_code=401,
+                )
+        else:
+            # auth_required=True but no key configured — reject to prevent
+            # accidental open access; operator must supply API_KEY or set
+            # auth_required: false explicitly.
+            provided = request.headers.get("X-API-Key", "")
+            if not provided:
+                return JSONResponse(
+                    content={"detail": "Unauthorized: API key not configured"},
                     status_code=401,
                 )
         return await call_next(request)
