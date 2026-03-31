@@ -545,6 +545,7 @@ def create_app(config: Optional[Dict] = None) -> FastAPI:
         dlq = get_dlq()
         items = dlq.list_items(limit=limit, source=source, error_type=error_type)
         stats = dlq.get_stats()
+        get_metrics_collector().gauge("dlq.size").set(float(dlq.size()))
 
         item_responses = [
             DLQItemResponse(

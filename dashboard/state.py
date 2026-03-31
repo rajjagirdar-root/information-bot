@@ -22,6 +22,7 @@ from observability.metrics import get_metrics_collector
 from observability.health import get_health_checker, HealthStatus
 
 from dashboard.dispatcher_stub import get_dispatcher, JobStatus
+from collectors.dlq import get_dlq as _get_shared_dlq
 
 _DEFAULT_STATE_FILE = Path(".dashboard_state.json")
 
@@ -115,7 +116,7 @@ class DashboardState:
         state_file: Optional[Path] = None,
     ):
         self._refresh_interval = refresh_interval
-        self._dlq = dlq
+        self._dlq = dlq if dlq is not None else _get_shared_dlq()
         self._state_file: Optional[Path] = (
             state_file if state_file is not None else _DEFAULT_STATE_FILE
         )
@@ -439,6 +440,8 @@ class DashboardState:
                 by_source[src] = by_source.get(src, 0) + 1
                 et = item.error_type
                 by_error_type[et] = by_error_type.get(et, 0) + 1
+
+            self._metrics_collector.gauge("dlq.size").set(float(size))
 
             return DLQSnapshot(
                 size=size,
