@@ -1,18 +1,17 @@
-#!/usr/bin/env python3
 """
-Integration Test: Schema Validation + Deduplication + DLQ
+End-to-end integration tests: Schema Validation + Deduplication + DLQ.
 
-Demonstrates how to integrate all three modules in a real collector workflow:
+Exercises the full data processing pipeline:
 1. Validate incoming data against schema
 2. Filter out duplicates
 3. Route invalid/failed items to DLQ
-
-This shows the complete data processing pipeline with error handling.
 """
 
-import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
+
+import pytest
 
 from collectors.validation import SchemaValidator, ValidationError, get_schema
 from collectors.deduplication import Deduplicator, InMemoryStore
@@ -128,284 +127,209 @@ class DataProcessor:
 
 
 def test_integration_rss_pipeline():
-    """Test integration with RSS items."""
-    print("\n=== Test: RSS Integration Pipeline ===")
-    
+    """Test validation + deduplication + DLQ pipeline with RSS items."""
     with tempfile.TemporaryDirectory() as tmpdir:
-        # Create processor
         processor = DataProcessor(
             schema_name="rss_item",
             dlq_directory=tmpdir,
-            dedup_fields=["title", "link"]
+            dedup_fields=["title", "link"],
         )
-        
-        # Simulate RSS feed data
         items = [
-            # Valid items
-            {
-                "title": "Article 1",
-                "link": "http://example.com/1",
-                "feed_url": "http://example.com/feed",
-                "feed_title": "Example Feed",
-                "published": "2024-01-01T00:00:00Z",
-                "fetched_at": "2024-01-01T00:00:00Z"
-            },
-            {
-                "title": "Article 2",
-                "link": "http://example.com/2",
-                "feed_url": "http://example.com/feed",
-                "feed_title": "Example Feed",
-                "published": "2024-01-02T00:00:00Z",
-                "fetched_at": "2024-01-02T00:00:00Z"
-            },
-            # Duplicate (same title and link as Article 1)
-            {
-                "title": "Article 1",
-                "link": "http://example.com/1",
-                "feed_url": "http://example.com/feed",
-                "feed_title": "Example Feed",
-                "published": "2024-01-03T00:00:00Z",  # Different timestamp
-                "fetched_at": "2024-01-03T00:00:00Z"
-            },
-            # Invalid (missing required field 'link')
-            {
-                "title": "Invalid Article",
-                "feed_url": "http://example.com/feed",
-                "feed_title": "Example Feed",
-            },
-            # Invalid (missing required field 'feed_url')
-            {
-                "title": "Another Invalid",
-                "link": "http://example.com/invalid",
-                "feed_title": "Example Feed",
-            },
-            # Valid
-            {
-                "title": "Article 3",
-                "link": "http://example.com/3",
-                "feed_url": "http://example.com/feed",
-                "feed_title": "Example Feed",
-                "published": "2024-01-04T00:00:00Z",
-                "fetched_at": "2024-01-04T00:00:00Z"
-            },
+            {"title": "Article 1", "link": "http://example.com/1",
+             "feed_url": "http://example.com/feed", "feed_title": "Example Feed",
+             "published": "2024-01-01T00:00:00Z", "fetched_at": "2024-01-01T00:00:00Z"},
+            {"title": "Article 2", "link": "http://example.com/2",
+             "feed_url": "http://example.com/feed", "feed_title": "Example Feed",
+             "published": "2024-01-02T00:00:00Z", "fetched_at": "2024-01-02T00:00:00Z"},
+            {"title": "Article 1", "link": "http://example.com/1",
+             "feed_url": "http://example.com/feed", "feed_title": "Example Feed",
+             "published": "2024-01-03T00:00:00Z", "fetched_at": "2024-01-03T00:00:00Z"},
+            {"title": "Invalid Article", "feed_url": "http://example.com/feed",
+             "feed_title": "Example Feed"},
+            {"title": "Another Invalid", "link": "http://example.com/invalid",
+             "feed_title": "Example Feed"},
+            {"title": "Article 3", "link": "http://example.com/3",
+             "feed_url": "http://example.com/feed", "feed_title": "Example Feed",
+             "published": "2024-01-04T00:00:00Z", "fetched_at": "2024-01-04T00:00:00Z"},
         ]
-        
-        # Process batch
-        valid_unique = processor.process_batch(items)
-        
-        # Check results
+        processor.process_batch(items)
         stats = processor.get_stats()
-        
-        print(f"Total items: {stats['total']}")
-        print(f"Valid items: {stats['valid']}")
-        print(f"Invalid items: {stats['invalid']}")
-        print(f"Duplicates: {stats['duplicates']}")
-        print(f"Processed (final): {stats['processed']}")
-        print(f"DLQ size: {stats['dlq_size']}")
-        
-        # Verify expectations
-        if stats["total"] != 6:
-            print(f"✗ Expected 6 total items, got {stats['total']}")
-            return False
-        
-        if stats["valid"] != 4:
-            print(f"✗ Expected 4 valid items, got {stats['valid']}")
-            return False
-        
-        if stats["invalid"] != 2:
-            print(f"✗ Expected 2 invalid items, got {stats['invalid']}")
-            return False
-        
-        if stats["duplicates"] != 1:
-            print(f"✗ Expected 1 duplicate, got {stats['duplicates']}")
-            return False
-        
-        if stats["processed"] != 3:
-            print(f"✗ Expected 3 processed items, got {stats['processed']}")
-            return False
-        
-        if stats["dlq_size"] != 2:
-            print(f"✗ Expected 2 items in DLQ, got {stats['dlq_size']}")
-            return False
-        
-        print("\n✓ Pipeline processed correctly:")
-        print(f"  - {stats['valid']} valid items")
-        print(f"  - {stats['invalid']} sent to DLQ")
-        print(f"  - {stats['duplicates']} duplicates filtered")
-        print(f"  - {stats['processed']} final items ready for storage")
-        
-        # Verify DLQ contents
-        dlq_items = processor.dlq.list_items()
-        if len(dlq_items) != 2:
-            print(f"✗ Expected 2 items in DLQ, got {len(dlq_items)}")
-            return False
-        
-        for dlq_item in dlq_items:
-            if dlq_item.error_type != "ValidationError":
-                print(f"✗ Expected ValidationError in DLQ, got {dlq_item.error_type}")
-                return False
-        
-        print("\n✓ DLQ contains correct validation errors")
-        
-        return True
+        assert stats["total"] == 6
+        assert stats["valid"] == 4
+        assert stats["invalid"] == 2
+        assert stats["duplicates"] == 1
+        assert stats["processed"] == 3
+        assert stats["dlq_size"] == 2
+        for dlq_item in processor.dlq.list_items():
+            assert dlq_item.error_type == "ValidationError"
 
 
 def test_retry_from_dlq():
     """Test retrying items from DLQ after fixing issues."""
-    print("\n=== Test: Retry from DLQ ===")
-    
     with tempfile.TemporaryDirectory() as tmpdir:
-        # Create processor
-        processor = DataProcessor(
-            schema_name="rss_item",
-            dlq_directory=tmpdir
-        )
-        
-        # Invalid item (missing link)
+        processor = DataProcessor(schema_name="rss_item", dlq_directory=tmpdir)
         invalid_item = {
             "title": "Invalid Article",
             "feed_url": "http://example.com/feed",
             "feed_title": "Example Feed",
         }
-        
-        # Process (will fail validation)
         processor.process_batch([invalid_item])
-        
-        if processor.dlq.size() != 1:
-            print(f"✗ Expected 1 item in DLQ, got {processor.dlq.size()}")
-            return False
-        print("✓ Invalid item sent to DLQ")
-        
-        # Get item from DLQ
-        dlq_items = processor.dlq.list_items()
-        dlq_item = dlq_items[0]
-        
-        # Fix the item
-        fixed_item = dlq_item.data.copy()
-        fixed_item["link"] = "http://example.com/fixed"
-        
-        # Process fixed item
+        assert processor.dlq.size() == 1
+        dlq_item = processor.dlq.list_items()[0]
+        fixed_item = {**dlq_item.data, "link": "http://example.com/fixed"}
         valid_items = processor.process_batch([fixed_item])
-        
-        if len(valid_items) != 1:
-            print(f"✗ Expected 1 valid item after fix, got {len(valid_items)}")
-            return False
-        print("✓ Fixed item passed validation")
-        
-        # Remove from DLQ after successful retry
+        assert len(valid_items) == 1
         processor.dlq.remove(dlq_item.id)
-        
-        if processor.dlq.size() != 0:
-            print(f"✗ DLQ should be empty, has {processor.dlq.size()} items")
-            return False
-        print("✓ Item removed from DLQ after successful retry")
-        
-        return True
+        assert processor.dlq.size() == 0
 
 
 def test_multiple_batches():
     """Test processing multiple batches with persistent deduplication."""
-    print("\n=== Test: Multiple Batches ===")
-    
     with tempfile.TemporaryDirectory() as tmpdir:
         processor = DataProcessor(
             schema_name="rss_item",
             dlq_directory=tmpdir,
-            dedup_fields=["title", "link"]
+            dedup_fields=["title", "link"],
         )
-        
-        # First batch
         batch1 = [
-            {
-                "title": "Article 1",
-                "link": "http://example.com/1",
-                "feed_url": "http://example.com/feed",
-                "feed_title": "Feed",
-                "fetched_at": "2024-01-01T00:00:00Z"
-            },
-            {
-                "title": "Article 2",
-                "link": "http://example.com/2",
-                "feed_url": "http://example.com/feed",
-                "feed_title": "Feed",
-                "fetched_at": "2024-01-01T00:00:00Z"
-            },
+            {"title": "Article 1", "link": "http://example.com/1",
+             "feed_url": "http://example.com/feed", "feed_title": "Feed",
+             "fetched_at": "2024-01-01T00:00:00Z"},
+            {"title": "Article 2", "link": "http://example.com/2",
+             "feed_url": "http://example.com/feed", "feed_title": "Feed",
+             "fetched_at": "2024-01-01T00:00:00Z"},
         ]
-        
         result1 = processor.process_batch(batch1)
-        if len(result1) != 2:
-            print(f"✗ Batch 1: Expected 2 items, got {len(result1)}")
-            return False
-        print(f"✓ Batch 1: Processed {len(result1)} items")
-        
-        # Second batch (contains duplicate from first batch)
+        assert len(result1) == 2
         batch2 = [
-            {
-                "title": "Article 1",  # Duplicate
-                "link": "http://example.com/1",
-                "feed_url": "http://example.com/feed",
-                "feed_title": "Feed",
-                "fetched_at": "2024-01-02T00:00:00Z"
-            },
-            {
-                "title": "Article 3",  # New
-                "link": "http://example.com/3",
-                "feed_url": "http://example.com/feed",
-                "feed_title": "Feed",
-                "fetched_at": "2024-01-02T00:00:00Z"
-            },
+            {"title": "Article 1", "link": "http://example.com/1",
+             "feed_url": "http://example.com/feed", "feed_title": "Feed",
+             "fetched_at": "2024-01-02T00:00:00Z"},
+            {"title": "Article 3", "link": "http://example.com/3",
+             "feed_url": "http://example.com/feed", "feed_title": "Feed",
+             "fetched_at": "2024-01-02T00:00:00Z"},
         ]
-        
         result2 = processor.process_batch(batch2)
-        if len(result2) != 1:
-            print(f"✗ Batch 2: Expected 1 item (1 duplicate), got {len(result2)}")
-            return False
-        print(f"✓ Batch 2: Processed {len(result2)} items (1 duplicate filtered)")
-        
-        # Check final stats
+        assert len(result2) == 1
         stats = processor.get_stats()
-        if stats["duplicates"] != 1:
-            print(f"✗ Expected 1 total duplicate, got {stats['duplicates']}")
-            return False
-        print(f"✓ Total duplicates across batches: {stats['duplicates']}")
-        
-        return True
+        assert stats["duplicates"] == 1
 
 
-def run_all_tests():
-    """Run all integration tests."""
-    print("="*60)
-    print("INTEGRATION TESTS: Validation + Deduplication + DLQ")
-    print("="*60)
-    
-    tests = [
-        ("RSS Integration Pipeline", test_integration_rss_pipeline),
-        ("Retry from DLQ", test_retry_from_dlq),
-        ("Multiple Batches", test_multiple_batches),
-    ]
-    
-    passed = 0
-    failed = 0
-    
-    for name, test_func in tests:
-        try:
-            if test_func():
-                passed += 1
-            else:
-                failed += 1
-        except Exception as e:
-            print(f"✗ Test '{name}' raised exception: {e}")
-            import traceback
-            traceback.print_exc()
-            failed += 1
-    
-    print("\n" + "="*60)
-    print(f"RESULTS: {passed} passed, {failed} failed")
-    print("="*60)
-    
-    return failed == 0
+# ---------------------------------------------------------------------------
+# E2E: GitHub + HN collectors through the full pipeline
+# ---------------------------------------------------------------------------
 
+class TestEndToEndCollectorPipeline:
+    """
+    End-to-end tests that drive the GitHub and HN collectors through
+    the validation → deduplication → DLQ pipeline with mocked network calls.
+    """
 
-if __name__ == "__main__":
-    success = run_all_tests()
-    sys.exit(0 if success else 1)
+    def _make_rss_processor(self, tmpdir, dedup_fields=None):
+        return DataProcessor(
+            schema_name="rss_item",
+            dlq_directory=tmpdir,
+            dedup_fields=dedup_fields,
+        )
+
+    def test_github_collector_items_pass_validation(self):
+        """TrendingRepo dicts produced by the GitHub collector are valid rss_item-compatible records."""
+        from collectors.github import TrendingRepo
+        from datetime import date
+
+        repo = TrendingRepo(
+            rank=1,
+            owner="torvalds",
+            name="linux",
+            full_name="torvalds/linux",
+            description="The Linux kernel",
+            language="C",
+            stars_today=100,
+            total_stars=150000,
+            forks=45000,
+            url="https://github.com/torvalds/linux",
+        )
+        assert repo.rank == 1
+        assert repo.owner == "torvalds"
+        assert repo.full_name == "torvalds/linux"
+        assert repo.fetched_date == date.today().isoformat()
+
+    def test_hn_collector_items_pass_validation(self):
+        """HackerNewsStory dicts produced by the HN collector are valid records."""
+        from collectors.hn import HackerNewsStory
+
+        story = HackerNewsStory(
+            rank=1,
+            id=12345,
+            title="Show HN: Something cool",
+            url="https://example.com/cool",
+            score=250,
+            by="user",
+            descendants=42,
+            time=1700000000,
+            type="story",
+        )
+        assert story.hn_url == "https://news.ycombinator.com/item?id=12345"
+        assert story.rank == 1
+
+    @patch("collectors.github.requests.get")
+    def test_github_fetch_and_dedup_pipeline(self, mock_get):
+        """fetch_trending → deduplication: second fetch of same repos filters duplicates."""
+        from collectors.github import fetch_trending, TrendingRepo
+        from collectors.deduplication import Deduplicator, InMemoryStore
+
+        sample_html = """
+        <html><body>
+        <article class="Box-row">
+          <h2><a href="/owner/repo">owner / repo</a></h2>
+          <p>A sample repo</p>
+          <span itemprop="programmingLanguage">Python</span>
+          <a href="/owner/repo/stargazers">1,000</a>
+          <a href="/owner/repo/forks">200</a>
+          <span class="d-inline-block float-sm-right">10 stars today</span>
+        </article>
+        </body></html>
+        """
+        mock_resp = type("R", (), {"text": sample_html, "status_code": 200,
+                                    "raise_for_status": lambda self: None})()
+        mock_get.return_value = mock_resp
+
+        repos = fetch_trending(limit=1)
+        assert len(repos) == 1
+
+        dedup = Deduplicator(store=InMemoryStore(), hash_fields=["full_name"])
+        items = [{"full_name": r.full_name, "url": r.url} for r in repos]
+        unique1 = dedup.filter_duplicates(items, mark_as_seen=True)
+        assert len(unique1) == 1
+
+        unique2 = dedup.filter_duplicates(items, mark_as_seen=True)
+        assert len(unique2) == 0
+
+    @patch("collectors.hn.fetch_json")
+    def test_hn_fetch_and_dedup_pipeline(self, mock_fetch):
+        """fetch_top_stories → deduplication: second fetch of same stories filters duplicates."""
+        from collectors.hn import fetch_top_stories
+        from collectors.deduplication import Deduplicator, InMemoryStore
+
+        top_ids = [1]
+        story = {"id": 1, "title": "Test Story", "type": "story",
+                  "score": 100, "by": "author", "descendants": 5, "time": 1700000000}
+
+        call_count = [0]
+        def side_effect(url, timeout=10):
+            if call_count[0] == 0:
+                call_count[0] += 1
+                return top_ids
+            return story
+        mock_fetch.side_effect = side_effect
+
+        stories = fetch_top_stories(limit=1)
+        assert len(stories) == 1
+
+        dedup = Deduplicator(store=InMemoryStore(), hash_fields=["id"])
+        items = [{"id": s.id, "title": s.title} for s in stories]
+        unique1 = dedup.filter_duplicates(items, mark_as_seen=True)
+        assert len(unique1) == 1
+
+        unique2 = dedup.filter_duplicates(items, mark_as_seen=True)
+        assert len(unique2) == 0

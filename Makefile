@@ -18,7 +18,7 @@ test:
 		-v "$(PWD)":/app \
 		-w /app \
 		python:3.11-slim \
-		sh -c "pip install -q -r requirements.txt && pip install -q flake8 && pytest tests/ -v"
+		sh -c "pip install -q -r requirements.txt && pip install -q flake8 && pytest -v"
 
 ## Tail logs from the running container
 logs:
