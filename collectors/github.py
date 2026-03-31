@@ -7,10 +7,12 @@ Fetches daily trending repositories from GitHub Trending via web scraping.
 import re
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Optional
+from typing import Any, Optional
 
 import requests
 from bs4 import BeautifulSoup
+
+from collectors.base import BaseCollector, FetchError, ParseError
 
 TRENDING_URL = "https://github.com/trending"
 
@@ -135,6 +137,73 @@ def _parse_trending(html: str, limit: int = 25) -> list[TrendingRepo]:
         )
 
     return repos
+
+
+class GitHubCollector(BaseCollector):
+    """
+    Collector for GitHub Trending repositories.
+
+    Extends BaseCollector so it can be scheduled and dispatched by BotScheduler.
+
+    Usage:
+        collector = GitHubCollector()
+        result = collector.run()
+    """
+
+    def __init__(
+        self,
+        language: str = "",
+        since: str = "daily",
+        limit: int = 25,
+        timeout: int = 15,
+        name: Optional[str] = None,
+        metadata: Optional[dict] = None,
+    ):
+        super().__init__(name=name or "GitHubCollector", timeout=timeout, metadata=metadata)
+        self.language = language
+        self.since = since
+        self.limit = limit
+
+    def fetch(self) -> Any:
+        params: dict[str, str] = {"since": self.since}
+        url = f"{TRENDING_URL}/{self.language}" if self.language else TRENDING_URL
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (compatible; information-bot/1.0; "
+                "+https://github.com/rajjagirdar-root/information-bot)"
+            ),
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        try:
+            response = requests.get(
+                url, params={"since": self.since}, headers=headers, timeout=self.timeout
+            )
+            response.raise_for_status()
+            return response.text
+        except requests.RequestException as exc:
+            raise FetchError(f"Failed to fetch GitHub trending: {exc}") from exc
+
+    def parse(self, raw_data: Any) -> list[dict]:
+        try:
+            repos = _parse_trending(raw_data, limit=self.limit)
+            return [
+                {
+                    "rank": r.rank,
+                    "owner": r.owner,
+                    "name": r.name,
+                    "full_name": r.full_name,
+                    "description": r.description,
+                    "language": r.language,
+                    "stars_today": r.stars_today,
+                    "total_stars": r.total_stars,
+                    "forks": r.forks,
+                    "url": r.url,
+                    "fetched_date": r.fetched_date,
+                }
+                for r in repos
+            ]
+        except Exception as exc:
+            raise ParseError(f"Failed to parse GitHub trending HTML: {exc}") from exc
 
 
 if __name__ == "__main__":

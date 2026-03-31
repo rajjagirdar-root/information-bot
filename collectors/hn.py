@@ -5,10 +5,13 @@ Fetches top stories from Hacker News via the official Firebase API.
 """
 
 import json
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional
+
+from collectors.base import BaseCollector, FetchError, ParseError
 
 HN_API_BASE = "https://hacker-news.firebaseio.com/v0"
 TOP_STORIES_URL = f"{HN_API_BASE}/topstories.json"
@@ -96,6 +99,64 @@ def _parse_story(data: dict[str, Any], rank: int) -> HackerNewsStory:
         time=data.get("time", 0),
         type=data.get("type", "story"),
     )
+
+
+class HackerNewsCollector(BaseCollector):
+    """
+    Collector for Hacker News top stories.
+
+    Extends BaseCollector so it can be scheduled and dispatched by BotScheduler.
+
+    Usage:
+        collector = HackerNewsCollector()
+        result = collector.run()
+    """
+
+    def __init__(
+        self,
+        limit: int = 30,
+        timeout: int = 10,
+        name: Optional[str] = None,
+        metadata: Optional[dict] = None,
+    ):
+        super().__init__(name=name or "HackerNewsCollector", timeout=timeout, metadata=metadata)
+        self.limit = limit
+
+    def fetch(self) -> Any:
+        try:
+            top_ids: list[int] = fetch_json(TOP_STORIES_URL, timeout=self.timeout)[: self.limit]
+            stories_raw = []
+            for rank, item_id in enumerate(top_ids, start=1):
+                story_data = fetch_json(ITEM_URL.format(item_id=item_id), timeout=self.timeout)
+                if story_data and story_data.get("type") == "story":
+                    stories_raw.append((rank, story_data))
+            return stories_raw
+        except (urllib.error.URLError, json.JSONDecodeError) as exc:
+            raise FetchError(f"Failed to fetch Hacker News stories: {exc}") from exc
+
+    def parse(self, raw_data: Any) -> list[dict]:
+        try:
+            result = []
+            for rank, data in raw_data:
+                story = _parse_story(data, rank)
+                result.append(
+                    {
+                        "rank": story.rank,
+                        "id": story.id,
+                        "title": story.title,
+                        "url": story.url,
+                        "hn_url": story.hn_url,
+                        "score": story.score,
+                        "by": story.by,
+                        "descendants": story.descendants,
+                        "time": story.time,
+                        "type": story.type,
+                        "fetched_at": story.fetched_at,
+                    }
+                )
+            return result
+        except Exception as exc:
+            raise ParseError(f"Failed to parse Hacker News stories: {exc}") from exc
 
 
 if __name__ == "__main__":
