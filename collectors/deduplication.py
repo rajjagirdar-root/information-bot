@@ -269,7 +269,7 @@ class FileStore(DeduplicationStore):
                 json.dump(self.hashes, f, indent=2)
             logger.debug(f"Saved {len(self.hashes)} hashes to {self.file_path}")
         except Exception as e:
-            raise DeduplicationError(f"Failed to save hashes to {self.file_path}: {e}")
+            raise DeduplicationError(f"Failed to save hashes to {self.file_path}: {e}") from e
 
     def save(self) -> None:
         """Save hashes to file."""
@@ -285,7 +285,7 @@ class FileStore(DeduplicationStore):
                 self.hashes = data
             logger.info(f"Loaded {len(data)} hashes from {self.file_path}")
         except Exception as e:
-            raise DeduplicationError(f"Failed to load hashes from {self.file_path}: {e}")
+            raise DeduplicationError(f"Failed to load hashes from {self.file_path}: {e}") from e
 
 
 class Deduplicator:

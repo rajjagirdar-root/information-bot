@@ -68,7 +68,7 @@ class CheckpointManager:
             self.db.commit()
             return job_id
         except Exception as e:
-            raise CheckpointError(f"Failed to create checkpoint: {e}")
+            raise CheckpointError(f"Failed to create checkpoint: {e}") from e
     
     def update_checkpoint(
         self,
@@ -112,7 +112,7 @@ class CheckpointManager:
             
             self.db.commit()
         except Exception as e:
-            raise CheckpointError(f"Failed to update checkpoint: {e}")
+            raise CheckpointError(f"Failed to update checkpoint: {e}") from e
     
     def get_checkpoint(self, job_id: str) -> Optional[Dict[str, Any]]:
         """

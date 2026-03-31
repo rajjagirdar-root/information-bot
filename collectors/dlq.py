@@ -433,7 +433,7 @@ class FileDLQ(DeadLetterQueue):
                 json.dump(dlq_item.to_dict(), f, indent=2, default=str)
             logger.warning(f"Item sent to DLQ: {error_type} - {reason[:100]}")
         except Exception as e:
-            raise DLQError(f"Failed to write DLQ item to {item_path}: {e}")
+            raise DLQError(f"Failed to write DLQ item to {item_path}: {e}") from e
         
         return item_id
     
@@ -496,7 +496,7 @@ class FileDLQ(DeadLetterQueue):
                 item_path.unlink()
                 return True
             except Exception as e:
-                raise DLQError(f"Failed to remove DLQ item {item_id}: {e}")
+                raise DLQError(f"Failed to remove DLQ item {item_id}: {e}") from e
         
         return False
     
@@ -525,7 +525,7 @@ class FileDLQ(DeadLetterQueue):
             with open(item_path, 'w') as f:
                 json.dump(item.to_dict(), f, indent=2, default=str)
         except Exception as e:
-            raise DLQError(f"Failed to update DLQ item {item_id}: {e}")
+            raise DLQError(f"Failed to update DLQ item {item_id}: {e}") from e
         
         logger.info(
             f"Retrying DLQ item {item_id} (attempt {item.retry_count}/{item.max_retries})"
